@@ -122,7 +122,9 @@ EDITOR="C:\Program Files\Notepad++\notepad++.exe" -multiInst -notabbar -nosessio
 
 ### Configuring a Hydra renderer
 
-Install the renderer plugin alongside the USD SDK, then set:
+Two renderers are bundled in `plugin\usd\`: Storm (`GL`, the default) and `hdParticleField`, the OpenUSD sample delegate that draws Gaussian splats (`ParticleField3DGaussianSplat` prims) and nothing else.
+
+For another renderer, install its plugin alongside the USD SDK, then set:
 ```ini
 [RENDERER]
 PREVIEW=Embree
