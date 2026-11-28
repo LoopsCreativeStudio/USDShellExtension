@@ -431,10 +431,16 @@ static HRESULT RunInConsole( LPCWSTR innerCommand )
 }
 
 // Run an embedded Python script in a console: "python" "script" + arguments.
+// UsdCrateCheck.py, imported by every console script, is extracted first.
 static HRESULT RunScriptInConsole( UINT resourceId, LPCWSTR sScriptName, LPCWSTR sArguments )
 {
+	CStringW sCrateCheckPath;
+	HRESULT hr = ExtractScript( IDR_PYTHON_CRATECHECK, L"UsdCrateCheck.py", sCrateCheckPath );
+	if ( FAILED( hr ) )
+		return hr;
+
 	CStringW sScriptPath;
-	HRESULT hr = ExtractScript( resourceId, sScriptName, sScriptPath );
+	hr = ExtractScript( resourceId, sScriptName, sScriptPath );
 	if ( FAILED( hr ) )
 		return hr;
 
@@ -560,6 +566,27 @@ STDMETHODIMP CUsdPythonToolsImpl::ConvertGaussianSplat( IN BSTR splatPath )
 	CStringW sArguments;
 	sArguments.Format( L" \"%ls\"", (LPCWSTR)splatPath );
 	return RunScriptInConsole( IDR_PYTHON_GSPLAT, L"UsdGaussianSplat.py", sArguments );
+}
+
+// ---------------------------------------------------------------------------
+// UpdateCrate — runs UsdUpdateCrate.py: lists the deprecated crate files of
+// the stage, asks for confirmation, then runs usdupdatecrate on them
+// ---------------------------------------------------------------------------
+
+STDMETHODIMP CUsdPythonToolsImpl::UpdateCrate( IN BSTR usdStagePath )
+{
+	DEBUG_RECORD_ENTRY();
+
+	std::wstring sToolPath = FindRelativeFile( L"usdupdatecrate" );
+	if ( sToolPath.empty() )
+	{
+		LogEventMessage( PYTHONTOOLS_CATEGORY, L"UpdateCrate: usdupdatecrate not found in USD PATH", LogEventType::Error );
+		return E_FAIL;
+	}
+
+	CStringW sArguments;
+	sArguments.Format( L" \"%ls\" \"%ls\"", sToolPath.c_str(), (LPCWSTR)usdStagePath );
+	return RunScriptInConsole( IDR_PYTHON_UPDATECRATE, L"UsdUpdateCrate.py", sArguments );
 }
 
 HRESULT WINAPI CUsdPythonToolsImpl::UpdateRegistry(_In_ BOOL bRegister) throw()

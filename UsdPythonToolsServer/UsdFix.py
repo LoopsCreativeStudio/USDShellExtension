@@ -20,6 +20,11 @@ from importlib.util import spec_from_loader
 # python uses only its own built-in plugin chain.
 os.environ.pop('PXR_PLUGINPATH_NAME', None)
 
+# Extracted beside this script: one crate note instead of a warning per layer.
+import UsdCrateCheck  # noqa: E402
+
+UsdCrateCheck.silence_crate_warnings()
+
 try:
     from pxr import Tf
     _orig_tf_err_str = Tf.ErrorException.__str__
@@ -65,3 +70,5 @@ except Exception as e:
     else:
         print("\nError: %s" % str(e))
 
+# The fixer loaded the whole stage: one note for its deprecated crate files.
+UsdCrateCheck.print_deprecated_crate_note(UsdCrateCheck.collect_layer_paths(_usd_path))

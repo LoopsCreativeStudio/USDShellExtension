@@ -33,6 +33,7 @@ public:
 	STDMETHODIMP Stitch( IN BSTR inputPaths, IN BSTR outputPath ) override;
 	STDMETHODIMP Diff( IN BSTR path1, IN BSTR path2 ) override;
 	STDMETHODIMP ConvertGaussianSplat( IN BSTR splatPath ) override;
+	STDMETHODIMP UpdateCrate( IN BSTR usdStagePath ) override;
 
 	static HRESULT WINAPI UpdateRegistry(_In_ BOOL bRegister) throw();
 

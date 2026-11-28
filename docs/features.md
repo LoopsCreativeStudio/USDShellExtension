@@ -57,6 +57,16 @@ Converts a `.usdc` binary file back to [USDA ASCII](https://openusd.org/release/
 
 ---
 
+### Update Crate Version
+
+**Convert to... > Update Crate Version** upgrades the binary (crate) layers of the stage, payloads and references included, that use a crate version older than 0.8.0. OpenUSD 26 deprecates these versions and future releases will not read them. The console lists the files found and asks for confirmation before anything is written; [usdupdatecrate](https://openusd.org/release/toolset.html) then rewrites each file in place, atomically, and leaves it untouched on failure. Layers inside a `.usdz` package are not updated.
+
+The console tools (Validate, Fix Schemas, Layer Stack, Stage Statistics, Stitch Layers, Diff) no longer print one warning per deprecated crate file: they end with a single note giving how many layers use the deprecated format.
+
+<!-- image -->
+
+---
+
 ### Package as USDZ / Package as ARKit USDZ
 
 Packs the USD file and all its dependencies into a self-contained [USDZ](https://openusd.org/release/spec_usdz.html) archive. The ARKit variant additionally validates and normalizes the output for [Apple ARKit compatibility](https://openusd.org/release/spec_usdz.html).

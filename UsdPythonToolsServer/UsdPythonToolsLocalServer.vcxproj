@@ -223,6 +223,8 @@
     <None Include="UsdThumbnail.py" />
     <None Include="UsdThumbnailWorker.py" />
     <None Include="UsdGaussianSplat.py" />
+    <None Include="UsdCrateCheck.py" />
+    <None Include="UsdUpdateCrate.py" />
     <None Include="..\third_party\openusd-hdParticleField\py3dgsPlyToUsd.py" />
     <None Include="..\third_party\openusd-hdParticleField\py3dgsSpzToUsd.py" />
   </ItemGroup>
