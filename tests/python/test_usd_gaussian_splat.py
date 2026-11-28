@@ -204,3 +204,94 @@ def test_rejects_a_stage_without_gaussian_splats(tmp_path, monkeypatch, capsys):
 
     assert run_main(monkeypatch, tmp_path / "cube.usda") == 1
     assert "no ParticleField3DGaussianSplat" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# Fast PLY reader: same result as the OpenUSD converter
+# ---------------------------------------------------------------------------
+
+STRUCT_CODES = {"float": "f", "double": "d", "uchar": "B", "int": "i"}
+
+
+def write_typed_ply(path, properties, rows, big_endian=False):
+    """Write a binary PLY with typed vertex properties [(type, name), ...]."""
+    byte_order = ">" if big_endian else "<"
+    row_format = byte_order + "".join(STRUCT_CODES[kind] for kind, _ in properties)
+    header = ["ply", "format binary_%s_endian 1.0" % ("big" if big_endian else "little"),
+              "element vertex %d" % len(rows)]
+    header += ["property %s %s" % (kind, name) for kind, name in properties]
+    header.append("end_header")
+    with open(path, "wb") as ply_file:
+        ply_file.write(("\n".join(header) + "\n").encode("ascii"))
+        for row in rows:
+            ply_file.write(struct.pack(row_format, *row))
+
+
+def make_degree_three_splats(count):
+    """Return (properties, rows): SH degree 3, a normal, an extra uchar, one zero quaternion."""
+    import random
+
+    generator = random.Random(7)
+    properties = [("float", n) for n in ("x", "y", "z", "nx", "ny", "nz", "f_dc_0", "f_dc_1", "f_dc_2")]
+    properties += [("float", "f_rest_%d" % i) for i in range(45)]
+    properties += [("float", n) for n in ("opacity", "scale_0", "scale_1", "scale_2")]
+    properties += [("uchar", "flags")]
+    properties += [("double", "rot_0")] + [("float", "rot_%d" % i) for i in (1, 2, 3)]
+    rows = []
+    for index in range(count):
+        values = [generator.uniform(-5.0, 5.0) for _ in range(len(properties) - 5)]
+        quaternion = [0.0, 0.0, 0.0, 0.0] if index == 3 else [generator.uniform(-1.0, 1.0) for _ in range(4)]
+        rows.append(tuple(values) + (index % 256,) + tuple(quaternion))
+    return properties, rows
+
+
+def read_splat_attributes(usd_path):
+    """Read the converted attributes as plain lists for comparison."""
+    from pxr import Usd, UsdGeom, UsdVol
+
+    stage = Usd.Stage.Open(str(usd_path))
+    splat = UsdVol.ParticleField3DGaussianSplat(stage.GetDefaultPrim())
+    sh_attribute = splat.GetRadianceSphericalHarmonicsCoefficientsAttr()
+    return {
+        "positions": [tuple(v) for v in splat.GetPositionsAttr().Get()],
+        "scales": [tuple(v) for v in splat.GetScalesAttr().Get()],
+        "orientations": [(q.GetReal(),) + tuple(q.GetImaginary()) for q in splat.GetOrientationsAttr().Get()],
+        "opacities": list(splat.GetOpacitiesAttr().Get()),
+        "sh": [tuple(v) for v in sh_attribute.Get()],
+        "sh_element_size": UsdGeom.Primvar(sh_attribute).GetElementSize(),
+        "sh_degree": splat.GetRadianceSphericalHarmonicsDegreeAttr().Get(),
+        "extent": [tuple(v) for v in splat.GetExtentAttr().Get()],
+        "up_axis": UsdGeom.GetStageUpAxis(stage),
+    }
+
+
+def flatten(values):
+    return [component for value in values for component in value]
+
+
+def test_fast_reader_matches_the_openusd_converter(tmp_path):
+    import py3dgsPlyToUsd
+
+    properties, rows = make_degree_three_splats(40)
+    write_typed_ply(tmp_path / "splats.ply", properties, rows)
+
+    UsdGaussianSplat.convert_ply_to_usd(str(tmp_path / "splats.ply"), str(tmp_path / "ours.usdc"), "splats")
+    py3dgsPlyToUsd.convertPlyUSD(str(tmp_path / "splats.ply"), str(tmp_path / "openusd.usdc"), "splats")
+
+    ours, reference = read_splat_attributes(tmp_path / "ours.usdc"), read_splat_attributes(tmp_path / "openusd.usdc")
+    for key in ("sh_element_size", "sh_degree", "up_axis"):
+        assert ours[key] == reference[key], key
+    assert ours["opacities"] == pytest.approx(reference["opacities"], rel=1e-6)
+    for key in ("positions", "scales", "orientations", "sh", "extent"):
+        assert flatten(ours[key]) == pytest.approx(flatten(reference[key]), rel=1e-6, abs=1e-6), key
+
+
+def test_fast_reader_reads_big_endian_files_like_little_endian_ones(tmp_path):
+    properties, rows = make_degree_three_splats(5)
+    write_typed_ply(tmp_path / "little.ply", properties, rows)
+    write_typed_ply(tmp_path / "big.ply", properties, rows, big_endian=True)
+
+    UsdGaussianSplat.convert_ply_to_usd(str(tmp_path / "little.ply"), str(tmp_path / "little.usdc"), "splats")
+    UsdGaussianSplat.convert_ply_to_usd(str(tmp_path / "big.ply"), str(tmp_path / "big.usdc"), "splats")
+
+    assert read_splat_attributes(tmp_path / "big.usdc") == read_splat_attributes(tmp_path / "little.usdc")

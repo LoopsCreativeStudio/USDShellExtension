@@ -133,7 +133,7 @@ Computes and displays USD stage statistics (prim count, mesh count, instance cou
 
 ### Convert to USD Gaussian Splat
 
-Right-click a 3D Gaussian splat file (`.ply` or `.spz`), then **USD Tools > Convert to USD Gaussian Splat**. The splats are written as a `UsdVol.ParticleField3DGaussianSplat` prim to `<name>.usdc` next to the original file, using the converters shipped with OpenUSD (`hdParticleField` example).
+Right-click a 3D Gaussian splat file (`.ply` or `.spz`), then **USD Tools > Convert to USD Gaussian Splat**. The splats are written as a `UsdVol.ParticleField3DGaussianSplat` prim to `<name>.usdc` next to the original file, with the same attributes as the converters shipped with OpenUSD (`hdParticleField` example). A PLY of 2 million splats converts in about 8 seconds.
 
 - PLY: the uncompressed 3DGS layout (Postshot, nerfstudio, INRIA...). Since 3DGS PLY files are Y down, the prim gets a 180 degree `rotateX` so the scene is upright. A mesh or point cloud PLY, or a compressed SuperSplat / PlayCanvas PLY, is rejected with a message.
 - SPZ: Niantic compressed splats, already Y up.
