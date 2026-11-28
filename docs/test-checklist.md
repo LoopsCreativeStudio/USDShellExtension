@@ -12,6 +12,7 @@ Run this checklist after installing a new build (`.\install.ps1` or the setup `.
 | ASCII | any `.usda` | Uncrate the Kitchen file |
 | Binary | any `.usdc` | Crate the Kitchen file |
 | Package | any `.usdz` | Package the Kitchen file |
+| Splats | Postshot `.ply` and SuperSplat `.compressed.ply` | any 3DGS export (Postshot, SuperSplat, nerfstudio...) |
 
 Work on a copy of the test files: Edit, Flatten and Fix write into the original.
 
@@ -49,6 +50,10 @@ Work on a copy of the test files: Edit, Flatten and Fix write into the original.
 | 23 | Stage Statistics | Kitchen | Console shows prim, mesh and instance counts |
 | 24 | USD Shell Logs | any | Event Viewer opens filtered on `USD Shell Extension` |
 | 25 | Help | any | The documentation opens |
+| 25a | Convert to USD Gaussian Splat | uncompressed 3DGS `.ply` | `<name>.usdc` is written; upright in usdview with the hdParticleField renderer |
+| 25b | Convert to USD Gaussian Splat | mesh `.ply`, SuperSplat compressed `.ply` | Console error that names the reason; no `.usdc` |
+| 25c | Convert to, PLY (Gaussian Splat) | the `.usdc` from 25a | `<name>_1.ply` is written (the source PLY is kept) and opens in a splat viewer, upright |
+| 25d | Convert to, PLY (Gaussian Splat) | Kitchen | Console error: no ParticleField3DGaussianSplat prim |
 
 ## Menu per format
 

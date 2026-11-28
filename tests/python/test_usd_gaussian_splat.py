@@ -1,0 +1,206 @@
+# USD Shell Extension - Copyright (C) 2025 Loops Creative Studio
+# Licensed under the MIT License. See LICENSE.txt for details.
+"""Tests for UsdGaussianSplat.py, the "Convert to USD Gaussian Splat" command."""
+
+import struct
+import sys
+
+import pytest
+
+import UsdGaussianSplat
+
+# Per-splat properties of an uncompressed 3DGS PLY with SH degree 0.
+SPLAT_PROPERTIES = [
+    "x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2", "opacity",
+    "scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3",
+]
+
+
+def write_binary_ply(path, header_lines, rows=()):
+    """Write a little-endian binary PLY: header lines, then float32 rows."""
+    header = "ply\nformat binary_little_endian 1.0\n" + "".join(line + "\n" for line in header_lines) + "end_header\n"
+    with open(path, "wb") as ply_file:
+        ply_file.write(header.encode("ascii"))
+        for row in rows:
+            ply_file.write(struct.pack("<%df" % len(row), *row))
+
+
+def write_splat_ply(path):
+    """Write a two-splat 3DGS PLY (identity rotation, opacity logit 0)."""
+    header = ["element vertex 2"] + ["property float %s" % name for name in SPLAT_PROPERTIES]
+    rows = [
+        (0.0, 1.0, 2.0, 0.1, 0.2, 0.3, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0),
+        (3.0, 4.0, 5.0, 0.4, 0.5, 0.6, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0),
+    ]
+    write_binary_ply(path, header, rows)
+
+
+def run_main(monkeypatch, input_path):
+    monkeypatch.setattr(sys, "argv", ["UsdGaussianSplat.py", str(input_path)])
+    return UsdGaussianSplat.main()
+
+
+def test_rejects_a_mesh_ply(tmp_path, monkeypatch, capsys):
+    mesh_path = tmp_path / "chair.ply"
+    write_binary_ply(mesh_path, [
+        "element vertex 3", "property float x", "property float y", "property float z",
+        "element face 1", "property list uchar int vertex_indices",
+    ])
+
+    assert run_main(monkeypatch, mesh_path) == 1
+    assert "not a 3D Gaussian splat" in capsys.readouterr().out
+    assert not (tmp_path / "chair.usdc").exists()
+
+
+def test_rejects_a_supersplat_compressed_ply(tmp_path, monkeypatch, capsys):
+    compressed_path = tmp_path / "scene.compressed.ply"
+    write_binary_ply(compressed_path, [
+        "element chunk 1", "property float min_x",
+        "element vertex 1", "property uint packed_position",
+    ])
+
+    assert run_main(monkeypatch, compressed_path) == 1
+    assert "compressed PLY" in capsys.readouterr().out
+
+
+def test_converts_a_splat_ply_beside_the_source_flipped_to_y_up(tmp_path, monkeypatch):
+    from pxr import Usd, UsdGeom, UsdVol
+
+    write_splat_ply(tmp_path / "cactus.ply")
+
+    assert run_main(monkeypatch, tmp_path / "cactus.ply") == 0
+
+    stage = Usd.Stage.Open(str(tmp_path / "cactus.usdc"))
+    splat = UsdVol.ParticleField3DGaussianSplat(stage.GetDefaultPrim())
+    assert splat
+    assert len(splat.GetPositionsAttr().Get()) == 2
+    # Opacity is stored as a logit in the PLY: sigmoid(0) = 0.5.
+    assert list(splat.GetOpacitiesAttr().Get()) == pytest.approx([0.5, 0.5])
+    # 3DGS PLY files are Y-down (COLMAP): a 180 degree turn about X makes them Y-up.
+    xform_ops = UsdGeom.Xformable(splat).GetOrderedXformOps()
+    assert [op.GetOpName() for op in xform_ops] == ["xformOp:rotateX"]
+    assert xform_ops[0].Get() == pytest.approx(180.0)
+
+
+def test_makes_a_valid_prim_name_from_any_file_name(tmp_path, monkeypatch):
+    from pxr import Usd
+
+    write_splat_ply(tmp_path / "1 my splat.v2.ply")
+
+    assert run_main(monkeypatch, tmp_path / "1 my splat.v2.ply") == 0
+
+    stage = Usd.Stage.Open(str(tmp_path / "1 my splat.v2.usdc"))
+    # Tf.MakeValidIdentifier replaces every invalid character, a leading digit included.
+    assert stage.GetDefaultPrim().GetName() == "__my_splat_v2"
+
+
+# ---------------------------------------------------------------------------
+# USD to PLY export
+# ---------------------------------------------------------------------------
+
+def read_binary_ply(path):
+    """Read a little-endian float32 PLY: (vertex property names, rows)."""
+    with open(path, "rb") as ply_file:
+        property_names = []
+        vertex_count = 0
+        while True:
+            words = ply_file.readline().decode("ascii").split()
+            if words[0] == "end_header":
+                break
+            if words[0] == "element" and words[1] == "vertex":
+                vertex_count = int(words[2])
+            elif words[0] == "property":
+                assert words[1] == "float"
+                property_names.append(words[2])
+        row_size = len(property_names)
+        values = struct.unpack("<%df" % (vertex_count * row_size), ply_file.read())
+    return property_names, [values[i * row_size:(i + 1) * row_size] for i in range(vertex_count)]
+
+
+def write_degree_one_splat_ply(path):
+    """Write a two-splat 3DGS PLY with SH degree 1 (9 f_rest values)."""
+    names = SPLAT_PROPERTIES[:6] + ["f_rest_%d" % i for i in range(9)] + SPLAT_PROPERTIES[6:]
+    # Normalized quaternions (w, x, y, z): identity and 90 degrees about Z.
+    half_sqrt2 = 0.5 ** 0.5
+    rows = [
+        (0.0, 1.0, 2.0, 0.1, 0.2, 0.3) + tuple(float(i) for i in range(9))
+        + (-1.5, -2.0, -3.0, -4.0, 1.0, 0.0, 0.0, 0.0),
+        (3.0, 4.0, 5.0, 0.4, 0.5, 0.6) + tuple(10.0 + i for i in range(9))
+        + (2.5, 0.5, 0.25, -1.0, half_sqrt2, 0.0, 0.0, half_sqrt2),
+    ]
+    write_binary_ply(path, ["element vertex 2"] + ["property float %s" % name for name in names], rows)
+    return names, rows
+
+
+def define_y_up_splat(usd_path, positions, orientations):
+    """Write a stage holding one ParticleField3DGaussianSplat with DC-only SH, Y up."""
+    from pxr import Gf, Usd, UsdGeom, UsdVol, Vt
+
+    stage = Usd.Stage.CreateNew(str(usd_path))
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+    splat = UsdVol.ParticleField3DGaussianSplat.Define(stage, "/Splat")
+    stage.SetDefaultPrim(splat.GetPrim())
+    count = len(positions)
+    splat.CreatePositionsAttr(Vt.Vec3fArray([Gf.Vec3f(*p) for p in positions]))
+    splat.CreateOrientationsAttr(Vt.QuatfArray([Gf.Quatf(*q) for q in orientations]))
+    splat.CreateScalesAttr(Vt.Vec3fArray([Gf.Vec3f(1.0, 2.0, 3.0)] * count))
+    splat.CreateOpacitiesAttr(Vt.FloatArray([0.5] * count))
+    splat.CreateRadianceSphericalHarmonicsDegreeAttr(0)
+    splat.CreateRadianceSphericalHarmonicsCoefficientsAttr(Vt.Vec3fArray([Gf.Vec3f(0.1, 0.2, 0.3)] * count))
+    stage.Save()
+    return stage, splat
+
+
+def test_round_trip_ply_usd_ply_gives_back_the_source_values(tmp_path, monkeypatch):
+    names, source_rows = write_degree_one_splat_ply(tmp_path / "cactus.ply")
+    assert run_main(monkeypatch, tmp_path / "cactus.ply") == 0
+
+    assert run_main(monkeypatch, tmp_path / "cactus.usdc") == 0
+
+    # The source PLY is never overwritten: the export takes the next free name.
+    exported_names, exported_rows = read_binary_ply(tmp_path / "cactus_1.ply")
+    assert exported_names == names
+    for exported_row, source_row in zip(exported_rows, source_rows):
+        assert list(exported_row) == pytest.approx(list(source_row), abs=1e-5)
+
+
+def test_exports_a_y_up_splat_to_the_y_down_ply_convention(tmp_path, monkeypatch):
+    from pxr import Gf
+
+    define_y_up_splat(tmp_path / "scene.usda", [(1.0, 2.0, 3.0)], [(1.0, 0.0, 0.0, 0.0)])
+
+    assert run_main(monkeypatch, tmp_path / "scene.usda") == 0
+
+    names, rows = read_binary_ply(tmp_path / "scene.ply")
+    row = dict(zip(names, rows[0]))
+    assert (row["x"], row["y"], row["z"]) == pytest.approx((1.0, -2.0, -3.0), abs=1e-6)
+    # The splat turns with the scene: its local Y axis now points down.
+    orientation = Gf.Quatd(row["rot_0"], row["rot_1"], row["rot_2"], row["rot_3"])
+    local_y_axis = Gf.Rotation(orientation).TransformDir(Gf.Vec3d(0.0, 1.0, 0.0))
+    assert tuple(local_y_axis) == pytest.approx((0.0, -1.0, 0.0), abs=1e-6)
+    # PLY stores log scales and logit opacities.
+    assert row["opacity"] == pytest.approx(0.0, abs=1e-6)
+    assert row["scale_1"] == pytest.approx(0.6931472, abs=1e-6)
+
+
+def test_rejects_a_non_uniform_scale(tmp_path, monkeypatch, capsys):
+    from pxr import Gf, UsdGeom
+
+    stage, splat = define_y_up_splat(tmp_path / "stretched.usda", [(0.0, 0.0, 0.0)], [(1.0, 0.0, 0.0, 0.0)])
+    UsdGeom.Xformable(splat).AddScaleOp().Set(Gf.Vec3f(1.0, 2.0, 1.0))
+    stage.Save()
+
+    assert run_main(monkeypatch, tmp_path / "stretched.usda") == 1
+    assert "non-uniform scale" in capsys.readouterr().out
+    assert not (tmp_path / "stretched.ply").exists()
+
+
+def test_rejects_a_stage_without_gaussian_splats(tmp_path, monkeypatch, capsys):
+    from pxr import Usd, UsdGeom
+
+    stage = Usd.Stage.CreateNew(str(tmp_path / "cube.usda"))
+    UsdGeom.Cube.Define(stage, "/Cube")
+    stage.Save()
+
+    assert run_main(monkeypatch, tmp_path / "cube.usda") == 1
+    assert "no ParticleField3DGaussianSplat" in capsys.readouterr().out

@@ -539,6 +539,29 @@ STDMETHODIMP CUsdPythonToolsImpl::Diff( IN BSTR path1, IN BSTR path2 )
 	return RunScriptInConsole( IDR_PYTHON_DIFF, L"UsdDiff.py", sArguments );
 }
 
+// ---------------------------------------------------------------------------
+// ConvertGaussianSplat — runs UsdGaussianSplat.py (OpenUSD hdParticleField
+// converters) in a console: .ply / .spz to USD, or USD to .ply
+// ---------------------------------------------------------------------------
+
+STDMETHODIMP CUsdPythonToolsImpl::ConvertGaussianSplat( IN BSTR splatPath )
+{
+	DEBUG_RECORD_ENTRY();
+
+	// The wrapper imports the OpenUSD converters from its own folder:
+	// extract them first.
+	CStringW sPlyConverterPath, sSpzConverterPath;
+	HRESULT hr = ExtractScript( IDR_PYTHON_GSPLAT_PLY, L"py3dgsPlyToUsd.py", sPlyConverterPath );
+	if ( SUCCEEDED( hr ) )
+		hr = ExtractScript( IDR_PYTHON_GSPLAT_SPZ, L"py3dgsSpzToUsd.py", sSpzConverterPath );
+	if ( FAILED( hr ) )
+		return hr;
+
+	CStringW sArguments;
+	sArguments.Format( L" \"%ls\"", (LPCWSTR)splatPath );
+	return RunScriptInConsole( IDR_PYTHON_GSPLAT, L"UsdGaussianSplat.py", sArguments );
+}
+
 HRESULT WINAPI CUsdPythonToolsImpl::UpdateRegistry(_In_ BOOL bRegister) throw()
 {
 	ATL::_ATL_REGMAP_ENTRY regMapEntries[] =

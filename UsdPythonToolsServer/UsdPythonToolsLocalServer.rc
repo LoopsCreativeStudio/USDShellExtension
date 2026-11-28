@@ -83,6 +83,9 @@ IDR_PYTHON_STAGESTATS   PYTHON                  "UsdStageStats.py"
 IDR_PYTHON_STITCH       PYTHON                  "UsdStitch.py"
 IDR_PYTHON_DIFF         PYTHON                  "UsdDiff.py"
 IDR_PYTHON_THUMBNAIL_WORKER PYTHON              "UsdThumbnailWorker.py"
+IDR_PYTHON_GSPLAT       PYTHON                  "UsdGaussianSplat.py"
+IDR_PYTHON_GSPLAT_PLY   PYTHON                  "../third_party/openusd-hdParticleField/py3dgsPlyToUsd.py"
+IDR_PYTHON_GSPLAT_SPZ   PYTHON                  "../third_party/openusd-hdParticleField/py3dgsSpzToUsd.py"
 
 #endif    // English (United States) resources
 /////////////////////////////////////////////////////////////////////////////
