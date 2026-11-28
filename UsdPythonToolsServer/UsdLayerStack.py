@@ -7,6 +7,11 @@ import os
 
 os.environ.pop('PXR_PLUGINPATH_NAME', None)
 
+# Extracted beside this script: one crate note instead of a warning per layer.
+import UsdCrateCheck  # noqa: E402
+
+UsdCrateCheck.silence_crate_warnings()
+
 
 def main():
     if len(sys.argv) < 2:
@@ -101,6 +106,7 @@ def main():
             real = layer.realPath or layer.identifier
             print("  [%d] %s" % (i, real))
 
+    UsdCrateCheck.print_deprecated_crate_note(UsdCrateCheck.get_stage_layer_paths(stage))
     print()
     return 0
 

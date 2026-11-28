@@ -54,6 +54,8 @@ Work on a copy of the test files: Edit, Flatten and Fix write into the original.
 | 25b | Convert to USD Gaussian Splat | mesh `.ply`, SuperSplat compressed `.ply` | Console error that names the reason; no `.usdc` |
 | 25c | Convert to, PLY (Gaussian Splat) | the `.usdc` from 25a | `<name>_1.ply` is written (the source PLY is kept) and opens in a splat viewer, upright |
 | 25d | Convert to, PLY (Gaussian Splat) | Kitchen | Console error: no ParticleField3DGaussianSplat prim |
+| 25e | Convert to, Update Crate Version | copy of the Kitchen folder | Lists the 0.7.0 files, asks y/N; `n` changes nothing; `y` prints `UPDATED ... 0.7.0 -> 0.8.0`; Validate then shows no crate note |
+| 25f | Validate, Stage Statistics | original Kitchen | No per-file crate warning; one `Note: 76 layers use the deprecated crate format` line at the end |
 
 ## Menu per format
 

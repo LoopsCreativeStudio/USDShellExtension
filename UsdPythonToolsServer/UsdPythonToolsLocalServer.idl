@@ -56,6 +56,9 @@ library UsdPythonToolsLib
 
 		[helpstring("Converts Gaussian splats in a console window: .ply or .spz to USD, or USD to .ply.")]
 		HRESULT ConvertGaussianSplat( [in] BSTR inputPath );
+
+		[helpstring("Upgrades the deprecated crate files used by a USD stage (usdupdatecrate) in a console window.")]
+		HRESULT UpdateCrate( [in] BSTR usdStagePath );
 	}
 
 	[

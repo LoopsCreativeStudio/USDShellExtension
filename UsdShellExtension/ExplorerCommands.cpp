@@ -1018,7 +1018,7 @@ ATL_NO_VTABLE CUsdContextMenu
         ACT_UNPACKAGE, ACT_STITCH,
         ACT_VALIDATE, ACT_FIX, ACT_LAYER_STACK, ACT_DIFF,
         ACT_REFRESH_THUMB, ACT_STAGE_STATS, ACT_VIEW_LOGS, ACT_HELP,
-        ACT_CONVERT_GSPLAT
+        ACT_CONVERT_GSPLAT, ACT_UPDATE_CRATE
     };
 
     struct CmdEntry { Action action; UINT offset; };
@@ -1189,6 +1189,7 @@ public:
                 AddConv( ACT_UNCOMPRESS, L"USDA  (ASCII)",  IDR_ICON_UNCOMPRESS, !isUsda );
                 AddConvSep();
                 AddConv( ACT_FLATTEN,    L"Flatten",        IDR_ICON_FLATTEN,    true    );
+                AddConv( ACT_UPDATE_CRATE, L"Update Crate Version", IDR_ICON_COMPRESS, true );
                 AddConvSep();
                 // Same script as the .ply/.spz conversion: it picks the
                 // direction from the extension (USD to PLY here).
@@ -1344,6 +1345,14 @@ private:
             HRESULT hr = pPyTools.CoCreateInstance( __uuidof( UsdPythonToolsLib::UsdPythonTools ) );
             if ( FAILED( hr ) ) return hr;
             return pPyTools->Diff( CComBSTR( m_filePaths[0] ), CComBSTR( m_filePaths[1] ) );
+        }
+
+        if ( act == ACT_UPDATE_CRATE )
+        {
+            CComPtr<UsdPythonToolsLib::IUsdPythonTools> pPyTools;
+            HRESULT hr = pPyTools.CoCreateInstance( __uuidof( UsdPythonToolsLib::UsdPythonTools ) );
+            if ( FAILED( hr ) ) return hr;
+            return pPyTools->UpdateCrate( CComBSTR( pszPath ) );
         }
 
         if ( act == ACT_CONVERT_GSPLAT )

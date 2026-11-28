@@ -11,6 +11,11 @@ import os
 
 os.environ.pop('PXR_PLUGINPATH_NAME', None)
 
+# Extracted beside this script: one crate note instead of a warning per layer.
+import UsdCrateCheck  # noqa: E402
+
+UsdCrateCheck.silence_crate_warnings()
+
 
 def main():
     if len(sys.argv) < 4:
@@ -54,12 +59,15 @@ def main():
         mod = importlib.util.module_from_spec(spec)
         sys.argv = ["usddiff", file1, file2]
         spec.loader.exec_module(mod)
-        return 0
+        exit_code = 0
     except SystemExit as e:
-        return e.code if isinstance(e.code, int) else 0
+        exit_code = e.code if isinstance(e.code, int) else 0
     except Exception as e:
         print("Error: %s" % str(e))
         return 1
+    UsdCrateCheck.print_deprecated_crate_note(
+        UsdCrateCheck.collect_layer_paths(file1) + UsdCrateCheck.collect_layer_paths(file2))
+    return exit_code
 
 
 if __name__ == "__main__":

@@ -12,6 +12,11 @@ import os
 
 os.environ.pop('PXR_PLUGINPATH_NAME', None)
 
+# Extracted beside this script: one crate note instead of a warning per layer.
+import UsdCrateCheck  # noqa: E402
+
+UsdCrateCheck.silence_crate_warnings()
+
 # Validator checking only the root layer of a package; usdchecker uses it
 # only with --rootPackageOnly and otherwise checks the whole package.
 ROOT_PACKAGE_VALIDATOR = "usdUtilsValidators:RootPackageValidator"
@@ -92,6 +97,8 @@ def main():
 
     passed = 0
     failed = 0
+    # Layers read by every validated stage, for the deprecated crate note.
+    layer_paths = []
 
     for idx, usd_path in enumerate(usd_paths):
         if idx > 0:
@@ -111,6 +118,7 @@ def main():
         try:
             stage = Usd.Stage.Open(usd_path)
             validation_errors = validation_context.Validate(stage)
+            layer_paths.extend(UsdCrateCheck.get_stage_layer_paths(stage))
         except Exception as e:
             print("Error during validation: %s" % str(e))
             print()
@@ -145,6 +153,8 @@ def main():
         print("-" * 72)
         print("Summary: %d/%d passed" % (passed, len(usd_paths)))
 
+    # One note for all the files, each layer counted once.
+    UsdCrateCheck.print_deprecated_crate_note(list(dict.fromkeys(layer_paths)))
     print()
     return 1 if failed else 0
 

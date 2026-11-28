@@ -10,6 +10,11 @@ import os
 
 os.environ.pop('PXR_PLUGINPATH_NAME', None)
 
+# Extracted beside this script: one crate note instead of a warning per layer.
+import UsdCrateCheck  # noqa: E402
+
+UsdCrateCheck.silence_crate_warnings()
+
 
 def _print_dict(data, indent=0):
     prefix = "  " * indent
@@ -89,6 +94,7 @@ def main():
 
     _print_dict(stats)
 
+    UsdCrateCheck.print_deprecated_crate_note(UsdCrateCheck.collect_layer_paths(usd_path))
     print()
     return 0
 

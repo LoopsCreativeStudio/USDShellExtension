@@ -8,6 +8,11 @@ import traceback
 
 os.environ.pop('PXR_PLUGINPATH_NAME', None)
 
+# Extracted beside this script: one crate note instead of a warning per layer.
+import UsdCrateCheck  # noqa: E402
+
+UsdCrateCheck.silence_crate_warnings()
+
 
 def main():
     if len(sys.argv) < 3:
@@ -70,6 +75,8 @@ def main():
         output_layer.Save()
         print()
         print("Saved: %s" % output_path)
+        # Stitching reads the input layers only, not what they reference.
+        UsdCrateCheck.print_deprecated_crate_note(input_paths)
         return 0
 
     except Exception as e:
