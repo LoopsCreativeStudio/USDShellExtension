@@ -121,6 +121,21 @@ Computes and displays USD stage statistics (prim count, mesh count, instance cou
 
 ---
 
+### Convert to USD Gaussian Splat
+
+Right-click a 3D Gaussian splat file (`.ply` or `.spz`), then **USD Tools > Convert to USD Gaussian Splat**. The splats are written as a `UsdVol.ParticleField3DGaussianSplat` prim to `<name>.usdc` next to the original file, using the converters shipped with OpenUSD (`hdParticleField` example).
+
+- PLY: the uncompressed 3DGS layout (Postshot, nerfstudio, INRIA...). Since 3DGS PLY files are Y down, the prim gets a 180 degree `rotateX` so the scene is upright. A mesh or point cloud PLY, or a compressed SuperSplat / PlayCanvas PLY, is rejected with a message.
+- SPZ: Niantic compressed splats, already Y up.
+
+The reverse is in **Convert to... > PLY (Gaussian Splat)** on USD files: every `ParticleField3DGaussianSplat` prim of the stage is exported as an uncompressed 3DGS PLY next to the file (`<name>.ply`, or `<name>_<prim>.ply` when the stage holds several). An existing file is never overwritten: the export takes the next free name (`<name>_1.ply`...). The prim transform (rotation, uniform scale, translation) and the stage up axis are applied, so the PLY comes out in the 3DGS Y down convention; a PLY converted to USD and exported back gives the original values. Non-uniform scales are rejected, and the view-dependent colour (SH degree 1 and above) is not rotated when the transform turns the splats.
+
+To view the result, choose the **hdParticleField** renderer (usdview Renderer menu, or the Renderer submenu of the preview pane). Storm does not draw Gaussian splats, and hdParticleField draws nothing else.
+
+<!-- image -->
+
+---
+
 ### USD Shell Logs
 
 Opens the Windows Event Viewer filtered to the **USD Shell Extension** source, where all errors and diagnostics from the extension are recorded.

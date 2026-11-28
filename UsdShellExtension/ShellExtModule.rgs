@@ -184,6 +184,30 @@ HKCR
 		}
 	}
 
+	NoRemove SystemFileAssociations
+	{
+		NoRemove .ply
+		{
+			NoRemove shellex
+			{
+				NoRemove ContextMenuHandlers
+				{
+					ForceRemove UsdShellExtension = s '{EFABFF03-5B7E-4A23-8C6D-9F1234567890}'
+				}
+			}
+		}
+		NoRemove .spz
+		{
+			NoRemove shellex
+			{
+				NoRemove ContextMenuHandlers
+				{
+					ForceRemove UsdShellExtension = s '{EFABFF03-5B7E-4A23-8C6D-9F1234567890}'
+				}
+			}
+		}
+	}
+
 	NoRemove CLSID
 	{
 		ForceRemove {EFABFF03-5B7E-4A23-8C6D-9F1234567890} = s 'USD Context Menu'

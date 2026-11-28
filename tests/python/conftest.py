@@ -13,6 +13,8 @@ REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 SCRIPT_DIRS = [
     os.path.join(REPO_ROOT, "UsdPythonToolsServer"),
     os.path.join(REPO_ROOT, "UsdPreviewHandlerServer"),
+    # OpenUSD Gaussian splat converters, imported by UsdGaussianSplat.py.
+    os.path.join(REPO_ROOT, "third_party", "openusd-hdParticleField"),
 ]
 for script_dir in SCRIPT_DIRS:
     if script_dir not in sys.path:

@@ -1017,7 +1017,8 @@ ATL_NO_VTABLE CUsdContextMenu
         ACT_PACKAGE_DEFAULT, ACT_PACKAGE_ARKIT,
         ACT_UNPACKAGE, ACT_STITCH,
         ACT_VALIDATE, ACT_FIX, ACT_LAYER_STACK, ACT_DIFF,
-        ACT_REFRESH_THUMB, ACT_STAGE_STATS, ACT_VIEW_LOGS, ACT_HELP
+        ACT_REFRESH_THUMB, ACT_STAGE_STATS, ACT_VIEW_LOGS, ACT_HELP,
+        ACT_CONVERT_GSPLAT
     };
 
     struct CmdEntry { Action action; UINT offset; };
@@ -1073,6 +1074,8 @@ public:
         bool isUsda = wcscmp( szExt, L".usda" ) == 0;
         bool isUsdc = wcscmp( szExt, L".usdc" ) == 0;
         bool isUsdz = wcscmp( szExt, L".usdz" ) == 0;
+        // Gaussian splat files (.ply may also be a mesh: the script tells).
+        bool isSplat = wcscmp( szExt, L".ply" ) == 0 || wcscmp( szExt, L".spz" ) == 0;
 
         m_cmds.clear();
         HMENU hSub = ::CreatePopupMenu();
@@ -1120,6 +1123,37 @@ public:
             ++nextOff;
         };
 
+        // Insert the filled "USD Tools >" popup into the Explorer menu.
+        auto InsertUsdToolsMenu = [&]() -> HRESULT
+        {
+            CStringW sTitle;
+            sTitle.LoadString( g_hInstance, IDS_SHELL_USDTOOLS );
+
+            MENUITEMINFOW mii = {};
+            mii.cbSize     = sizeof( mii );
+            mii.fMask      = MIIM_SUBMENU | MIIM_STRING | MIIM_STATE | MIIM_BITMAP;
+            mii.fState     = MFS_ENABLED;
+            mii.hSubMenu   = hSub;
+            mii.dwTypeData = const_cast<LPWSTR>( static_cast<LPCWSTR>( sTitle ) );
+            mii.hbmpItem   = GetMenuIcon( IDR_ICON_USD );
+            if ( !::InsertMenuItemW( hMenu, indexMenu, TRUE, &mii ) )
+            {
+                ::DestroyMenu( hSub );
+                return HRESULT_FROM_WIN32( ::GetLastError() );
+            }
+
+            return MAKE_HRESULT( SEVERITY_SUCCESS, 0, nextOff );
+        };
+
+        // Gaussian splat files are not USD: only the conversion applies.
+        if ( isSplat )
+        {
+            AddCmd( ACT_CONVERT_GSPLAT, IDS_SHELL_CONVERTGSPLAT, IDR_ICON_CONVERTTO );
+            AddSep();
+            AddCmd( ACT_VIEW_LOGS, IDS_SHELL_VIEWLOGS, IDR_ICON_VIEW_LOGS );
+            return InsertUsdToolsMenu();
+        }
+
         if ( !isUsdz )            AddCmd( ACT_EDIT,       IDS_SHELL_EDIT,    IDR_ICON_EDIT         );
         AddSep();
 
@@ -1155,6 +1189,10 @@ public:
                 AddConv( ACT_UNCOMPRESS, L"USDA  (ASCII)",  IDR_ICON_UNCOMPRESS, !isUsda );
                 AddConvSep();
                 AddConv( ACT_FLATTEN,    L"Flatten",        IDR_ICON_FLATTEN,    true    );
+                AddConvSep();
+                // Same script as the .ply/.spz conversion: it picks the
+                // direction from the extension (USD to PLY here).
+                AddConv( ACT_CONVERT_GSPLAT, L"PLY  (Gaussian Splat)", IDR_ICON_CONVERTTO, true );
 
                 CStringW sConvert;
                 sConvert.LoadString( g_hInstance, IDS_SHELL_CONVERTTO );
@@ -1205,23 +1243,7 @@ public:
         AddSep();
         AddCmd( ACT_HELP, IDS_SHELL_HELP, IDR_ICON_HELP );
 
-        CStringW sTitle;
-        sTitle.LoadString( g_hInstance, IDS_SHELL_USDTOOLS );
-
-        MENUITEMINFOW mii = {};
-        mii.cbSize     = sizeof( mii );
-        mii.fMask      = MIIM_SUBMENU | MIIM_STRING | MIIM_STATE | MIIM_BITMAP;
-        mii.fState     = MFS_ENABLED;
-        mii.hSubMenu   = hSub;
-        mii.dwTypeData = const_cast<LPWSTR>( static_cast<LPCWSTR>( sTitle ) );
-        mii.hbmpItem   = GetMenuIcon( IDR_ICON_USD );
-        if ( !::InsertMenuItemW( hMenu, indexMenu, TRUE, &mii ) )
-        {
-            ::DestroyMenu( hSub );
-            return HRESULT_FROM_WIN32( ::GetLastError() );
-        }
-
-        return MAKE_HRESULT( SEVERITY_SUCCESS, 0, nextOff );
+        return InsertUsdToolsMenu();
     }
 
     STDMETHODIMP InvokeCommand( LPCMINVOKECOMMANDINFO pici )
@@ -1322,6 +1344,20 @@ private:
             HRESULT hr = pPyTools.CoCreateInstance( __uuidof( UsdPythonToolsLib::UsdPythonTools ) );
             if ( FAILED( hr ) ) return hr;
             return pPyTools->Diff( CComBSTR( m_filePaths[0] ), CComBSTR( m_filePaths[1] ) );
+        }
+
+        if ( act == ACT_CONVERT_GSPLAT )
+        {
+            CComPtr<UsdPythonToolsLib::IUsdPythonTools> pPyTools;
+            HRESULT hr = pPyTools.CoCreateInstance( __uuidof( UsdPythonToolsLib::UsdPythonTools ) );
+            if ( FAILED( hr ) ) return hr;
+            // One console per selected file.
+            for ( const auto& path : m_filePaths )
+            {
+                hr = pPyTools->ConvertGaussianSplat( CComBSTR( path ) );
+                if ( FAILED( hr ) ) return hr;
+            }
+            return S_OK;
         }
 
         if ( act == ACT_VALIDATE || act == ACT_FIX ||
