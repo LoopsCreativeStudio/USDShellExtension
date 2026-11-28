@@ -254,6 +254,20 @@ if (Test-Path $usdExtPluginSrc) {
     Write-Item "plugin\usd\ (hdStorm, usdAbc, ...)"
 }
 
+# hdParticleField, the Gaussian splat render delegate, is an OpenUSD example
+# installed under share\usd\examples. Copied beside hdStorm (folder and DLL,
+# as its plugInfo.json expects), the "*/resources/" include of plugin\usd
+# finds it without any extra PXR_PLUGINPATH_NAME entry.
+$particleFieldSrc = Join-Path $USD_SDK "share\usd\examples\plugin"
+if (Test-Path (Join-Path $particleFieldSrc "hdParticleField.dll")) {
+    New-Item -ItemType Directory -Force $usdExtPluginDst | Out-Null
+    Copy-Item (Join-Path $particleFieldSrc "hdParticleField.dll") $usdExtPluginDst -Force
+    Copy-Item (Join-Path $particleFieldSrc "hdParticleField") $usdExtPluginDst -Recurse -Force
+    Write-Item "plugin\usd\hdParticleField (Gaussian splat render delegate)"
+} else {
+    Write-Warning "hdParticleField not found in $particleFieldSrc (SDK built without --examples): Gaussian splats will not render."
+}
+
 $icoSrc = Join-Path $REPO "UsdShellExtension\usd.ico"
 if (Test-Path $icoSrc) {
     Copy-Item $icoSrc $OUT_DIR -Force
