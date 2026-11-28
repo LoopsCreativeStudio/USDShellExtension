@@ -487,8 +487,13 @@ Describe "Get-OpenUsdBuildArgument" {
         $arguments | Should -Not -Contain '--imaging'
     }
 
+    It "builds the examples, which hold the hdParticleField Gaussian splat render delegate" {
+        $arguments | Should -Contain '--examples'
+        $arguments | Should -Not -Contain '--no-examples'
+    }
+
     It "leaves out what the extension does not ship" {
-        foreach ($feature in '--no-embree', '--no-tests', '--no-examples', '--no-tutorials', '--no-docs', '--no-python-docs') {
+        foreach ($feature in '--no-embree', '--no-tests', '--no-tutorials', '--no-docs', '--no-python-docs') {
             $arguments | Should -Contain $feature
         }
     }

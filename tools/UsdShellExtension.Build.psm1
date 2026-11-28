@@ -438,9 +438,11 @@ function Get-OpenUsdBuildArgument {
         Return the arguments for "python build_usd.py": a release build with
         the features the extension uses (Storm imaging with OpenSubdiv,
         usdview, Python bindings, MaterialX, OpenImageIO with OpenEXR,
-        OpenColorIO, Ptex, Alembic), without Embree, tests, examples,
-        tutorials or documentation. OpenSubdiv and OpenEXR have no option of
-        their own: build_usd.py adds them with imaging and OpenImageIO.
+        OpenColorIO, Ptex, Alembic) and the examples, without Embree, tests,
+        tutorials or documentation. The examples hold hdParticleField, the
+        only render delegate that draws Gaussian splats in OpenUSD 26.11.
+        OpenSubdiv and OpenEXR have no option of their own: build_usd.py adds
+        them with imaging and OpenImageIO.
     #>
     param([Parameter(Mandatory)][pscustomobject]$Layout)
 
@@ -462,7 +464,7 @@ function Get-OpenUsdBuildArgument {
         '--alembic',
         '--no-embree',
         '--no-tests',
-        '--no-examples',
+        '--examples',
         '--no-tutorials',
         '--no-docs',
         '--no-python-docs'
