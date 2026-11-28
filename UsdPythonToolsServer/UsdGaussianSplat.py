@@ -3,9 +3,11 @@
 #
 # Converts 3D Gaussian splats between files and USD, the direction given by
 # the input extension:
-# - .ply / .spz: to a USD ParticleField3DGaussianSplat, written as
-#   <name>.usdc beside the source by the OpenUSD hdParticleField converters
-#   (py3dgsPlyToUsd.py, py3dgsSpzToUsd.py), extracted beside this script;
+# - .ply: to a USD ParticleField3DGaussianSplat written as <name>.usdc beside
+#   the source, by a buffer-based reader that gives the same result as the
+#   OpenUSD converter (py3dgsPlyToUsd.py) without a Python object per value;
+# - .spz: the same, by the OpenUSD converter py3dgsSpzToUsd.py, extracted
+#   beside this script;
 # - .usd*: each ParticleField3DGaussianSplat to an uncompressed 3DGS PLY
 #   beside the source, never overwriting an existing file.
 # argv layout: [script.py, file.ply|file.spz|file.usd]
@@ -23,37 +25,52 @@ REQUIRED_SPLAT_PROPERTIES = (
 )
 
 
-def read_ply_elements(ply_path):
-    """Read the header of a PLY file
+# PLY scalar types: struct code and size in bytes.
+PLY_TYPES = {
+    'char': ('b', 1), 'uchar': ('B', 1), 'short': ('h', 2), 'ushort': ('H', 2),
+    'int': ('i', 4), 'uint': ('I', 4), 'float': ('f', 4), 'double': ('d', 8),
+    'int8': ('b', 1), 'uint8': ('B', 1), 'int16': ('h', 2), 'uint16': ('H', 2),
+    'int32': ('i', 4), 'uint32': ('I', 4), 'float32': ('f', 4), 'float64': ('d', 8),
+}
+
+# Same limit as the OpenUSD converter for the authored extent.
+EXTENT_LIMIT = 50000.0
+
+
+def read_ply_header(ply_file):
+    """Read the header of a PLY file, leaving the file at the start of the data
 
     Args:
-        ply_path (str): Path of the PLY file.
+        ply_file (file): PLY file opened in binary mode, at its start.
 
     Returns:
-        dict: Property names of each element, keyed by element name
-            ("vertex", "face", "chunk"...), in header order.
+        tuple: (format, elements): format is "binary_little_endian",
+            "binary_big_endian" or "ascii"; elements is a list of
+            (name, count, properties) in file order, each property a
+            (type, name) pair, type "list" for list properties.
     """
-    elements = {}
-    current_element = None
-    with open(ply_path, 'rb') as ply_file:
-        # The header is ASCII, one keyword per line, closed by "end_header".
-        for raw_line in ply_file:
-            words = raw_line.decode('ascii', errors='replace').split()
-            if not words:
-                continue
-            if words[0] == 'end_header':
-                break
-            if words[0] == 'element' and len(words) >= 2:
-                current_element = words[1]
-                elements[current_element] = []
-            elif words[0] == 'property' and current_element is not None:
-                # "property <type> <name>" or "property list <count> <item> <name>".
-                elements[current_element].append(words[-1])
-    return elements
+    file_format = None
+    elements = []
+    # The header is ASCII, one keyword per line, closed by "end_header".
+    for raw_line in ply_file:
+        words = raw_line.decode('ascii', errors='replace').split()
+        if not words:
+            continue
+        if words[0] == 'end_header':
+            break
+        if words[0] == 'format' and len(words) >= 2:
+            file_format = words[1]
+        elif words[0] == 'element' and len(words) >= 3:
+            elements.append((words[1], int(words[2]), []))
+        elif words[0] == 'property' and elements:
+            # "property <type> <name>" or "property list <count> <item> <name>".
+            property_type = 'list' if words[1] == 'list' else words[1]
+            elements[-1][2].append((property_type, words[-1]))
+    return file_format, elements
 
 
 def check_splat_ply(ply_path):
-    """Check that a PLY file holds uncompressed 3D Gaussian splats
+    """Check that a PLY file holds uncompressed binary 3D Gaussian splats
 
     Args:
         ply_path (str): Path of the PLY file.
@@ -61,12 +78,14 @@ def check_splat_ply(ply_path):
     Returns:
         str: Why the file cannot be converted, or None when it can.
     """
-    elements = read_ply_elements(ply_path)
-    vertex_properties = elements.get('vertex', [])
+    with open(ply_path, 'rb') as ply_file:
+        file_format, elements = read_ply_header(ply_file)
+    element_names = [name for name, _, _ in elements]
+    vertex_properties = [property_name for element_name, _, properties in elements if element_name == 'vertex'
+                         for _, property_name in properties]
 
-    # SuperSplat / PlayCanvas quantize splats into chunks of packed integers,
-    # a layout the OpenUSD converter does not read.
-    if 'chunk' in elements or 'packed_position' in vertex_properties:
+    # SuperSplat / PlayCanvas quantize splats into chunks of packed integers.
+    if 'chunk' in element_names or 'packed_position' in vertex_properties:
         return ("this is a compressed PLY (SuperSplat / PlayCanvas). "
                 "Export the splats as an uncompressed PLY and convert that file.")
 
@@ -74,22 +93,153 @@ def check_splat_ply(ply_path):
     if missing_properties:
         return ("this PLY is not a 3D Gaussian splat (mesh or point cloud?): "
                 "missing vertex properties %s." % ', '.join(missing_properties))
+    if file_format not in ('binary_little_endian', 'binary_big_endian'):
+        return "ASCII PLY files are not supported: export the splats as a binary PLY."
     return None
 
 
-def flip_to_y_up(usd_path):
-    """Turn the splats of a converted PLY 180 degrees about X
+def read_vertex_columns(ply_path):
+    """Read every scalar vertex property of a binary PLY as an array('f')
 
-    3DGS PLY files use the COLMAP camera convention (Y down, Z forward),
-    while the converter declares the stage Y up without changing the data.
+    The vertex block is read at once; each column is then gathered with one
+    strided slice per byte of its type, so no Python object is created per
+    value whatever the layout (mixed types, little or big endian).
 
     Args:
-        usd_path (str): Path of the USD file written by the converter.
-    """
-    from pxr import Usd, UsdGeom
+        ply_path (str): Path of a binary PLY file.
 
-    stage = Usd.Stage.Open(usd_path)
-    UsdGeom.Xformable(stage.GetDefaultPrim()).AddRotateXOp().Set(180.0)
+    Returns:
+        tuple: (vertex count, dict of array('f') keyed by property name).
+
+    Raises:
+        ValueError: The file has no vertex element, a list property in the
+            vertex element or before it, or is truncated.
+    """
+    from array import array
+
+    with open(ply_path, 'rb') as ply_file:
+        file_format, elements = read_ply_header(ply_file)
+        swap_bytes = (file_format == 'binary_big_endian') != (sys.byteorder == 'big')
+
+        # Skip the fixed-size elements written before the vertices.
+        for element_name, element_count, properties in elements:
+            if any(property_type == 'list' for property_type, _ in properties):
+                raise ValueError("list property in the PLY element '%s' is not supported." % element_name)
+            row_size = sum(PLY_TYPES[property_type][1] for property_type, _ in properties)
+            if element_name == 'vertex':
+                break
+            ply_file.seek(element_count * row_size, os.SEEK_CUR)
+        else:
+            raise ValueError("the PLY file has no vertex element.")
+
+        vertex_block = ply_file.read(element_count * row_size)
+    if len(vertex_block) != element_count * row_size:
+        raise ValueError("the PLY file is truncated.")
+
+    columns = {}
+    byte_offset = 0
+    for property_type, property_name in properties:
+        struct_code, value_size = PLY_TYPES[property_type]
+        # Byte k of every value, taken in one strided slice of the block.
+        column_bytes = bytearray(value_size * element_count)
+        for byte_index in range(value_size):
+            source_byte = byte_offset + (value_size - 1 - byte_index if swap_bytes else byte_index)
+            column_bytes[byte_index::value_size] = vertex_block[source_byte::row_size]
+        values = array(struct_code)
+        values.frombytes(column_bytes)
+        columns[property_name] = values if struct_code == 'f' else array('f', values)
+        byte_offset += value_size
+    return element_count, columns
+
+
+def interleave(columns):
+    """Return equal-length columns interleaved row by row in one array('f')."""
+    from array import array
+
+    column_count = len(columns)
+    rows = array('f', bytes(4 * column_count * len(columns[0])))
+    for column_index, values in enumerate(columns):
+        rows[column_index::column_count] = values
+    return rows
+
+
+def convert_ply_to_usd(ply_path, usd_path, prim_name):
+    """Write the splats of a 3DGS PLY as a ParticleField3DGaussianSplat
+
+    Same attributes as py3dgsPlyToUsd.convertPlyUSD (sigmoid opacities,
+    exponential scales, normalized quaternions, SH coefficients grouped per
+    splat), plus a 180 degree rotateX: 3DGS PLY files use the COLMAP camera
+    convention (Y down) while the stage is Y up.
+
+    Args:
+        ply_path (str): Path of the PLY file (checked by check_splat_ply).
+        usd_path (str): Path of the USD file to write.
+        prim_name (str): Name of the splat prim, a valid identifier.
+
+    Raises:
+        ValueError: The PLY cannot be read or has an invalid SH layout.
+    """
+    import math
+    from array import array
+    from pxr import Gf, Usd, UsdGeom, UsdVol, Vt
+
+    print("Reading %s..." % ply_path)
+    splat_count, columns = read_vertex_columns(ply_path)
+    print("%d splats" % splat_count)
+
+    stage = Usd.Stage.CreateNew(usd_path)
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+    UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+    stage.GetRootLayer().comment = "Converted from PLY by USD Shell Extension\nSource file: %s" % ply_path
+    splat = UsdVol.ParticleField3DGaussianSplat.Define(stage, '/' + prim_name)
+    stage.SetDefaultPrim(splat.GetPrim())
+
+    # Positions and their extent, clamped like the OpenUSD converter.
+    position_columns = [columns['x'], columns['y'], columns['z']]
+    splat.CreatePositionsAttr(Vt.Vec3fArray.FromBuffer(interleave(position_columns)))
+    if splat_count:
+        extent_min = Gf.Vec3f(*(max(-EXTENT_LIMIT, min(values)) for values in position_columns))
+        extent_max = Gf.Vec3f(*(min(EXTENT_LIMIT, max(values)) for values in position_columns))
+        UsdGeom.Boundable(splat.GetPrim()).CreateExtentAttr(Vt.Vec3fArray([extent_min, extent_max]))
+
+    # PLY stores log scales and logit opacities. The clamps only avoid an
+    # OverflowError on absurd values (float32 saturates there anyway).
+    scale_columns = [array('f', (math.exp(min(value, 88.0)) for value in columns['scale_%d' % axis]))
+                     for axis in range(3)]
+    splat.CreateScalesAttr(Vt.Vec3fArray.FromBuffer(interleave(scale_columns)))
+    opacities = array('f', (1.0 / (1.0 + math.exp(-max(min(value, 88.0), -88.0))) for value in columns['opacity']))
+    splat.CreateOpacitiesAttr(Vt.FloatArray.FromBuffer(opacities))
+
+    # Quaternions: PLY rot_0 is the real part, Vt stores it last. Normalized
+    # like GfQuatf::Normalize: a near-zero one becomes the identity.
+    orientations = array('f')
+    for quaternion in zip(columns['rot_1'], columns['rot_2'], columns['rot_3'], columns['rot_0']):
+        length = math.sqrt(sum(component * component for component in quaternion))
+        orientations.extend((component / length for component in quaternion) if length > 1e-10
+                            else (0.0, 0.0, 0.0, 1.0))
+    splat.CreateOrientationsAttr(Vt.QuatfArray.FromBuffer(orientations))
+
+    # SH degree from the number of f_rest values (0, 9, 24 or 45).
+    rest_count = 0
+    while 'f_rest_%d' % rest_count in columns:
+        rest_count += 1
+    degree_by_rest_count = {0: 0, 9: 1, 24: 2, 45: 3}
+    if rest_count not in degree_by_rest_count:
+        raise ValueError("invalid number of SH coefficients in the PLY (%d f_rest values)." % rest_count)
+    splat.CreateRadianceSphericalHarmonicsDegreeAttr(degree_by_rest_count[rest_count])
+    # Per splat: DC (RGB), then each rest coefficient (RGB); PLY f_rest is
+    # channel-major: all R coefficients, then G, then B.
+    rest_per_channel = rest_count // 3
+    sh_columns = [columns['f_dc_%d' % channel] for channel in range(3)]
+    for coefficient in range(rest_per_channel):
+        sh_columns += [columns['f_rest_%d' % (channel * rest_per_channel + coefficient)] for channel in range(3)]
+    sh_coefficients = Vt.Vec3fArray.FromBuffer(interleave(sh_columns))
+    sh_primvar = UsdGeom.Primvar(splat.CreateRadianceSphericalHarmonicsCoefficientsAttr(sh_coefficients))
+    sh_primvar.SetElementSize(rest_per_channel + 1)
+    sh_primvar.SetInterpolation(UsdGeom.Tokens.vertex)
+
+    UsdGeom.Xformable(splat).AddRotateXOp().Set(180.0)
+    print("Writing %s..." % usd_path)
     stage.Save()
 
 
@@ -117,9 +267,7 @@ def convert_to_usd(input_path):
         reason = check_splat_ply(input_path)
         if reason:
             raise ValueError(reason)
-        import py3dgsPlyToUsd
-        py3dgsPlyToUsd.convertPlyUSD(input_path, output_path, prim_name)
-        flip_to_y_up(output_path)
+        convert_ply_to_usd(input_path, output_path, prim_name)
     elif extension == '.spz':
         # SPZ stores splats Y up already: no flip.
         import py3dgsSpzToUsd

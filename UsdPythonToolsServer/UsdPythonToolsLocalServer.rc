@@ -86,7 +86,6 @@ IDR_PYTHON_THUMBNAIL_WORKER PYTHON              "UsdThumbnailWorker.py"
 IDR_PYTHON_GSPLAT       PYTHON                  "UsdGaussianSplat.py"
 IDR_PYTHON_CRATECHECK   PYTHON                  "UsdCrateCheck.py"
 IDR_PYTHON_UPDATECRATE  PYTHON                  "UsdUpdateCrate.py"
-IDR_PYTHON_GSPLAT_PLY   PYTHON                  "../third_party/openusd-hdParticleField/py3dgsPlyToUsd.py"
 IDR_PYTHON_GSPLAT_SPZ   PYTHON                  "../third_party/openusd-hdParticleField/py3dgsSpzToUsd.py"
 
 #endif    // English (United States) resources

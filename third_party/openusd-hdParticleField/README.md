@@ -11,6 +11,13 @@ Unmodified copies of the Gaussian splat converters shipped with the OpenUSD
 - Source: [OpenUSD](https://github.com/PixarAnimationStudios/OpenUSD) tag `v26.11.1`, folder `extras/imaging/examples/hdParticleField/`.
 - License: Tomorrow Open Source Technology License 1.0, the same as OpenUSD (see `NOTICE.txt`).
 
-They are embedded in `UsdPythonToolsLocalServer.exe` and imported by
-`UsdPythonToolsServer/UsdGaussianSplat.py`. Do not edit them: update them by
-copying the files again from the OpenUSD tag used by `build-openusd.ps1`.
+`py3dgsSpzToUsd.py` is embedded in `UsdPythonToolsLocalServer.exe` and
+imported by `UsdPythonToolsServer/UsdGaussianSplat.py`.
+
+`py3dgsPlyToUsd.py` is not shipped: `UsdGaussianSplat.py` has its own
+buffer-based PLY reader (2 million splats in about 8 s and 1.3 GB, instead
+of 2 minutes and 14 GB), and the tests check that it writes the same
+attributes as this reference converter.
+
+Do not edit them: update them by copying the files again from the OpenUSD
+tag used by `build-openusd.ps1`.

@@ -23,10 +23,9 @@ Section 6 ("Trademarks"). The OpenUSD license and notice also list the
 third-party code built into OpenUSD (RapidJSON, double-conversion, LZ4,
 pugixml, ...).
 
-The Gaussian splat converters py3dgsPlyToUsd.py and py3dgsSpzToUsd.py
-(third_party\openusd-hdParticleField, embedded in UsdPythonToolsLocalServer.exe)
-and the hdParticleField render delegate come from the OpenUSD examples, under
-the same license.
+The Gaussian splat converter py3dgsSpzToUsd.py (third_party\openusd-hdParticleField,
+embedded in UsdPythonToolsLocalServer.exe) and the hdParticleField render
+delegate come from the OpenUSD examples, under the same license.
 
 Full text: licenses\openusd-LICENSE.txt, licenses\openusd-NOTICE.txt
 Source: https://github.com/PixarAnimationStudios/OpenUSD (tag v26.11.1)

@@ -21,7 +21,6 @@
 #define IDR_PYTHON_DIFF                 118
 #define IDR_PYTHON_THUMBNAIL_WORKER     119
 #define IDR_PYTHON_GSPLAT               120
-#define IDR_PYTHON_GSPLAT_PLY           121
 #define IDR_PYTHON_GSPLAT_SPZ           122
 #define IDR_PYTHON_CRATECHECK           123
 #define IDR_PYTHON_UPDATECRATE          124

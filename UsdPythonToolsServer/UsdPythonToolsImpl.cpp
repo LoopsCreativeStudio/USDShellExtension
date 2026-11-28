@@ -546,20 +546,18 @@ STDMETHODIMP CUsdPythonToolsImpl::Diff( IN BSTR path1, IN BSTR path2 )
 }
 
 // ---------------------------------------------------------------------------
-// ConvertGaussianSplat — runs UsdGaussianSplat.py (OpenUSD hdParticleField
-// converters) in a console: .ply / .spz to USD, or USD to .ply
+// ConvertGaussianSplat — runs UsdGaussianSplat.py in a console: .ply / .spz
+// to USD, or USD to .ply
 // ---------------------------------------------------------------------------
 
 STDMETHODIMP CUsdPythonToolsImpl::ConvertGaussianSplat( IN BSTR splatPath )
 {
 	DEBUG_RECORD_ENTRY();
 
-	// The wrapper imports the OpenUSD converters from its own folder:
-	// extract them first.
-	CStringW sPlyConverterPath, sSpzConverterPath;
-	HRESULT hr = ExtractScript( IDR_PYTHON_GSPLAT_PLY, L"py3dgsPlyToUsd.py", sPlyConverterPath );
-	if ( SUCCEEDED( hr ) )
-		hr = ExtractScript( IDR_PYTHON_GSPLAT_SPZ, L"py3dgsSpzToUsd.py", sSpzConverterPath );
+	// The wrapper imports the OpenUSD SPZ converter from its own folder:
+	// extract it first.
+	CStringW sSpzConverterPath;
+	HRESULT hr = ExtractScript( IDR_PYTHON_GSPLAT_SPZ, L"py3dgsSpzToUsd.py", sSpzConverterPath );
 	if ( FAILED( hr ) )
 		return hr;
 
