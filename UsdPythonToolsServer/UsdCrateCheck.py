@@ -88,9 +88,11 @@ def print_deprecated_crate_note(layer_paths):
     """Print one note line when some of the layers are deprecated crate files
 
     Args:
-        layer_paths (list): Paths of the layers the tool read.
+        layer_paths (list): Paths of the layers the tool read; a layer listed
+            twice (Diff reads two stages that share assets) counts once.
     """
-    deprecated = find_deprecated_crate_files(layer_paths)
+    unique_paths = list({os.path.normcase(os.path.abspath(path)): path for path in layer_paths}.values())
+    deprecated = find_deprecated_crate_files(unique_paths)
     if not deprecated:
         return
     count_text = '1 layer uses' if len(deprecated) == 1 else '%d layers use' % len(deprecated)

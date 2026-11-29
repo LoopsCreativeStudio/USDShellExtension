@@ -26,10 +26,13 @@
     <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0078D4" alt="Platform: Windows 10 | 11 x64">
   </a>
   <a href="https://github.com/PixarAnimationStudios/OpenUSD/releases/tag/v26.11.1">
-    <img src="https://img.shields.io/badge/OpenUSD-26.11-blue" alt="OpenUSD 26.11">
+    <img src="https://img.shields.io/badge/OpenUSD-26.11.1-blue" alt="OpenUSD 26.11.1">
   </a>
-  <a href="https://www.python.org/">
-    <img src="https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white" alt="Python 3.14">
+  <a href="https://www.python.org/downloads/release/python-31410/">
+    <img src="https://img.shields.io/badge/Python-3.14.10-3776AB?logo=python&logoColor=white" alt="Python 3.14.10">
+  </a>
+  <a href="https://pypi.org/project/PySide6-Essentials/6.12.0/">
+    <img src="https://img.shields.io/badge/PySide6-6.12.0-41CD52?logo=qt&logoColor=white" alt="PySide6 6.12.0">
   </a>
   <a href="LICENSE.txt">
     <img src="https://img.shields.io/github/license/LoopsCreativeStudio/USDShellExtension" alt="License">
@@ -113,8 +116,8 @@ The setup `.exe` also bundles third-party open source components, each under its
 
 | Component | License |
 |-----------|---------|
-| OpenUSD 26.11 (built from source) | Tomorrow Open Source Technology License 1.0 (Apache 2.0 with a different trademark section) |
-| Python 3.14 | PSF License |
+| OpenUSD 26.11.1 (built from source) | Tomorrow Open Source Technology License 1.0 (Apache 2.0 with a different trademark section) |
+| Python 3.14.10 | PSF License |
 | PySide6 / Qt 6.12.0 | LGPL v3 |
 | oneTBB, MaterialX, OpenImageIO, OpenSubdiv | Apache 2.0 |
 | OpenColorIO, OpenEXR, Imath, Alembic, Ptex, libtiff, libpng, libjpeg-turbo, zlib, ... | Permissive (BSD, MIT, zlib) |

@@ -34,7 +34,8 @@ Describe "Module exports" {
             'Assert-Path', 'Copy-ThirdPartyLicense', 'Copy-WithRetry', 'Find-NonRedistributableFile', 'Invoke-Robocopy', 'Read-DotEnv',
             'Write-Detail', 'Write-Item', 'Write-Removed', 'Write-Sha256File', 'Write-Step',
             'Get-OpenUsdLayout', 'Get-OpenUsdBuildArgument', 'Get-PathWithoutEntry',
-            'Get-LicenseComponentName', 'Copy-OpenUsdLicense', 'Get-ProjectPythonVersion', 'Get-VersionedPythonDll'
+            'Get-LicenseComponentName', 'Copy-OpenUsdLicense', 'Get-ProjectPythonVersion', 'Get-VersionedPythonDll',
+            'Get-SdkComponentVersion'
         ) | Sort-Object
         $exported | Should -Be $expected
     }
@@ -556,5 +557,42 @@ Describe "Get-VersionedPythonDll" {
 
     It "returns nothing for a folder that does not exist" {
         @(Get-VersionedPythonDll -Directory (Join-Path $TestDrive "missing")).Count | Should -Be 0
+    }
+}
+
+Describe "Get-SdkComponentVersion" {
+    BeforeAll {
+        # Minimal SDK layout: the three files the versions are read from.
+        function Build-FakeSdk {
+            param([string]$Root, [string]$PySideFolder = 'pyside6_essentials-6.12.0.dist-info')
+            New-Item -ItemType Directory -Force (Join-Path $Root 'include\pxr'), (Join-Path $Root 'python\include'),
+                (Join-Path $Root "pip-packages\$PySideFolder"), (Join-Path $Root 'pip-packages\shiboken6-6.12.0.dist-info') | Out-Null
+            Set-Content -Path (Join-Path $Root 'include\pxr\pxr.h') -Value @(
+                '#define PXR_MAJOR_VERSION 0', '#define PXR_MINOR_VERSION 26', '#define PXR_PATCH_VERSION 11')
+            Set-Content -Path (Join-Path $Root 'python\include\patchlevel.h') -Value @(
+                '#define PY_MAJOR_VERSION        3', '#define PY_VERSION              "3.14.10"')
+        }
+    }
+
+    It "reads the OpenUSD, Python and PySide6 versions of the SDK" {
+        $sdkRoot = Join-Path $TestDrive 'sdk'
+        Build-FakeSdk -Root $sdkRoot
+
+        $versions = Get-SdkComponentVersion -SdkRoot $sdkRoot
+
+        $versions.OpenUsd | Should -Be '26.11'
+        $versions.Python | Should -Be '3.14.10'
+        $versions.PySide6 | Should -Be '6.12.0'
+    }
+
+    It "reads the version of the full PySide6 package too" {
+        $sdkRoot = Join-Path $TestDrive 'sdk-full'
+        Build-FakeSdk -Root $sdkRoot -PySideFolder 'PySide6-6.13.1.dist-info'
+
+        (Get-SdkComponentVersion -SdkRoot $sdkRoot).PySide6 | Should -Be '6.13.1'
+    }
+
+    It "throws when a version cannot be found" {
+        { Get-SdkComponentVersion -SdkRoot (Join-Path $TestDrive 'missing-sdk') } | Should -Throw '*pxr.h*'
     }
 }

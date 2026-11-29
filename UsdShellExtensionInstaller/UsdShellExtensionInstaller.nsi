@@ -70,7 +70,11 @@ InstallDirRegKey HKLM "SOFTWARE\UsdShellExtension" "Install_Dir"
 !define MUI_UNWELCOMEFINISHPAGE_BITMAP_STRETCH "NoStretchNoCropNoAlign"
 
 !define MUI_WELCOMEPAGE_TITLE "${VER_PRODUCTNAME}$\r$\nVersion ${VERSION}"
-!define MUI_WELCOMEPAGE_TEXT "Setup will guide you through the installation of $(^NameDA).$\r$\n$\r$\nUSD Version: ${USD_VERSION}$\r$\nPython Version: ${PYTHON_VERSION}$\r$\n$\r$\nIt is recommended that you close all other applications before starting Setup. This will make it possible to update relevant system files without having to reboot your computer.$\r$\n$\r$\n$_CLICK"
+; Defined by build.ps1 from the SDK; an older build command line omits it.
+!ifndef PYSIDE6_VERSION
+  !define PYSIDE6_VERSION "unknown"
+!endif
+!define MUI_WELCOMEPAGE_TEXT "Setup will guide you through the installation of $(^NameDA).$\r$\n$\r$\nOpenUSD: ${USD_VERSION}$\r$\nPython: ${PYTHON_VERSION}$\r$\nPySide6: ${PYSIDE6_VERSION}$\r$\n$\r$\nIt is recommended that you close all other applications before starting Setup. This will make it possible to update relevant system files without having to reboot your computer.$\r$\n$\r$\n$_CLICK"
 
 ;--------------------------------
 ;Utilities
@@ -502,6 +506,7 @@ CreateShortCut '$SMPROGRAMS\USD Shell Extension\USD Shell Extension Configuratio
 WriteRegStr HKLM "SOFTWARE\UsdShellExtension" "Version" "${VER_MAJOR}.${VER_MINOR}.${VER_REVISION}.${VER_BUILD}"
 WriteRegStr HKLM "SOFTWARE\UsdShellExtension" "USD Version" "${USD_VERSION}"
 WriteRegStr HKLM "SOFTWARE\UsdShellExtension" "Python Version" "${PYTHON_VERSION}"
+WriteRegStr HKLM "SOFTWARE\UsdShellExtension" "PySide6 Version" "${PYSIDE6_VERSION}"
 WriteRegStr HKLM "SOFTWARE\UsdShellExtension" "Installer" "${OUT_FILE}"
 
 SectionEnd
