@@ -531,11 +531,56 @@ function Get-VersionedPythonDll {
         Sort-Object Name
 }
 
+# ---------------------------------------------------------------------------
+# Versions of the components bundled from the SDK (shown by the installer)
+# ---------------------------------------------------------------------------
+function Get-SdkComponentVersion {
+    <#
+        Read the OpenUSD, Python and PySide6 versions from the SDK files, so
+        the installer always shows what it really bundles:
+        - OpenUSD: PXR_MINOR_VERSION.PXR_PATCH_VERSION of include\pxr\pxr.h
+          ("26.11"; a hotfix tag like v26.11.1 is not recorded in the build);
+        - Python: PY_VERSION of python\include\patchlevel.h;
+        - PySide6: the name of its .dist-info folder in pip-packages\.
+        Throws when one of them cannot be found.
+    #>
+    param([Parameter(Mandatory)][string]$SdkRoot)
+
+    $pxrHeader = Join-Path $SdkRoot 'include\pxr\pxr.h'
+    if (-not (Test-Path -LiteralPath $pxrHeader)) { throw "OpenUSD version not found: missing $pxrHeader" }
+    $pxrText = Get-Content -LiteralPath $pxrHeader -Raw
+    if ($pxrText -notmatch '#define\s+PXR_MINOR_VERSION\s+(\d+)') { throw "PXR_MINOR_VERSION not found in $pxrHeader" }
+    $pxrMinor = $Matches[1]
+    if ($pxrText -notmatch '#define\s+PXR_PATCH_VERSION\s+(\d+)') { throw "PXR_PATCH_VERSION not found in $pxrHeader" }
+    $pxrPatch = $Matches[1]
+
+    $pythonHeader = Join-Path $SdkRoot 'python\include\patchlevel.h'
+    if (-not (Test-Path -LiteralPath $pythonHeader) -or
+        (Get-Content -LiteralPath $pythonHeader -Raw) -notmatch '#define\s+PY_VERSION\s+"([^"]+)"') {
+        throw "Python version not found: no PY_VERSION in $pythonHeader"
+    }
+    $pythonVersion = $Matches[1]
+
+    # PySide6-Essentials (what build-openusd.ps1 installs) or the full PySide6.
+    $pySideFolder = Get-ChildItem -LiteralPath (Join-Path $SdkRoot 'pip-packages') -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '^pyside6(_essentials)?-([\d.]+)\.dist-info$' } |
+        Select-Object -First 1
+    if (-not $pySideFolder) { throw "PySide6 version not found: no PySide6 .dist-info in $SdkRoot\pip-packages" }
+    $null = $pySideFolder.Name -match '^pyside6(_essentials)?-([\d.]+)\.dist-info$'
+
+    [pscustomobject]@{
+        OpenUsd = "$pxrMinor.$pxrPatch"
+        Python  = $pythonVersion
+        PySide6 = $Matches[2]
+    }
+}
+
 Export-ModuleMember -Function @(
     'Read-DotEnv', 'Assert-Path',
     'Write-Step', 'Write-Detail', 'Write-Item', 'Write-Removed',
     'Copy-WithRetry', 'Invoke-Robocopy', 'Find-NonRedistributableFile',
     'Copy-ThirdPartyLicense', 'Write-Sha256File',
     'Get-OpenUsdLayout', 'Get-OpenUsdBuildArgument', 'Get-PathWithoutEntry',
-    'Get-LicenseComponentName', 'Copy-OpenUsdLicense', 'Get-ProjectPythonVersion', 'Get-VersionedPythonDll'
+    'Get-LicenseComponentName', 'Copy-OpenUsdLicense', 'Get-ProjectPythonVersion', 'Get-VersionedPythonDll',
+    'Get-SdkComponentVersion'
 )

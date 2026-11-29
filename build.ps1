@@ -449,6 +449,10 @@ if ($Installer) {
                      ($notRedistributable -join "`n  "))
     }
 
+    # The welcome page shows the versions really bundled, read in the SDK.
+    $sdkVersions = Get-SdkComponentVersion -SdkRoot $USD_SDK
+    Write-Item ("OpenUSD {0}, Python {1}, PySide6 {2}" -f $sdkVersions.OpenUsd, $sdkVersions.Python, $sdkVersions.PySide6)
+
     $installerVcxproj = Join-Path $REPO "UsdShellExtensionInstaller\UsdShellExtensionInstaller.vcxproj"
     $msbuildInstallerArgs = @(
         $installerVcxproj,
@@ -457,6 +461,9 @@ if ($Installer) {
         "/p:VCToolsVersion=$vcToolsVersion",
         "/p:PythonHome=$PythonHome",
         "/p:MAKENSIS=$nsisExe",
+        "/p:InstallerOpenUsdVersion=$($sdkVersions.OpenUsd)",
+        "/p:InstallerPythonVersion=$($sdkVersions.Python)",
+        "/p:InstallerPySide6Version=$($sdkVersions.PySide6)",
         "/p:SolutionDir=$REPO\",
         "/nologo",
         "/verbosity:minimal",

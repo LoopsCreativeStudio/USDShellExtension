@@ -74,6 +74,14 @@
     <IntDir>$(SolutionDir)build\$(PlatformToolset)\$(PythonTag)\$(Configuration)\$(ProjectName)\</IntDir>
     <TargetName>UsdShellExtension-v$(USD_VERSION)-u$(USDVERSION)-p$(PythonVersion)-setup.exe</TargetName>
   </PropertyGroup>
+  <!-- Versions shown by the installer: build.ps1 passes the ones it reads in
+       the SDK (Get-SdkComponentVersion); an IDE build falls back to the
+       property sheets. -->
+  <PropertyGroup>
+    <InstallerOpenUsdVersion Condition="'$(InstallerOpenUsdVersion)'==''">$(USDVERSION)</InstallerOpenUsdVersion>
+    <InstallerPythonVersion Condition="'$(InstallerPythonVersion)'==''">$(PythonVersion)</InstallerPythonVersion>
+    <InstallerPySide6Version Condition="'$(InstallerPySide6Version)'==''">unknown</InstallerPySide6Version>
+  </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <PostBuildEvent>
       <Command>@echo off
@@ -103,10 +111,10 @@ REM Do nothing</Command>
       <LinkObjects Condition="'$(Configuration)|$(Platform)'=='Release|x64'">false</LinkObjects>
       <Command Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">@echo off
 cd /D "$(OutputPath)"
-"$(MAKENSIS)" /NOCD /DOUT_FILE="$(TargetName)" /DPYTHONDLL="$(PythonDLL)" /DBOOSTDLL="$(BOOSTDLL)" /DVER_PRODUCTNAME="$(USD_VERSION_PRODUCTNAME)" /DVER_COMPANYNAME="$(USD_VERSION_COMPANYNAME)" /DVER_COPYRIGHT="$(USD_VERSION_COPYRIGHT)" /DVER_MAJOR="$(USD_VERSION_MAJOR)" /DVER_MINOR="$(USD_VERSION_MINOR)" /DVER_REVISION="$(USD_VERSION_REVISION)" /DVER_BUILD="$(USD_VERSION_BUILD)" /DUSD_VERSION="$(USDVERSION)" /DPYTHON_VERSION="$(PythonVersion)" "%(FullPath)"</Command>
+"$(MAKENSIS)" /NOCD /DOUT_FILE="$(TargetName)" /DPYTHONDLL="$(PythonDLL)" /DBOOSTDLL="$(BOOSTDLL)" /DVER_PRODUCTNAME="$(USD_VERSION_PRODUCTNAME)" /DVER_COMPANYNAME="$(USD_VERSION_COMPANYNAME)" /DVER_COPYRIGHT="$(USD_VERSION_COPYRIGHT)" /DVER_MAJOR="$(USD_VERSION_MAJOR)" /DVER_MINOR="$(USD_VERSION_MINOR)" /DVER_REVISION="$(USD_VERSION_REVISION)" /DVER_BUILD="$(USD_VERSION_BUILD)" /DUSD_VERSION="$(InstallerOpenUsdVersion)" /DPYTHON_VERSION="$(InstallerPythonVersion)" /DPYSIDE6_VERSION="$(InstallerPySide6Version)" "%(FullPath)"</Command>
       <Command Condition="'$(Configuration)|$(Platform)'=='Release|x64'">@echo off
 cd /D "$(OutputPath)"
-"$(MAKENSIS)" /NOCD /DOUT_FILE="$(TargetName)" /DPYTHONDLL="$(PythonDLL)" /DBOOSTDLL="$(BOOSTDLL)" /DVER_PRODUCTNAME="$(USD_VERSION_PRODUCTNAME)" /DVER_COMPANYNAME="$(USD_VERSION_COMPANYNAME)" /DVER_COPYRIGHT="$(USD_VERSION_COPYRIGHT)" /DVER_MAJOR="$(USD_VERSION_MAJOR)" /DVER_MINOR="$(USD_VERSION_MINOR)" /DVER_REVISION="$(USD_VERSION_REVISION)" /DVER_BUILD="$(USD_VERSION_BUILD)" /DUSD_VERSION="$(USDVERSION)" /DPYTHON_VERSION="$(PythonVersion)" "%(FullPath)"</Command>
+"$(MAKENSIS)" /NOCD /DOUT_FILE="$(TargetName)" /DPYTHONDLL="$(PythonDLL)" /DBOOSTDLL="$(BOOSTDLL)" /DVER_PRODUCTNAME="$(USD_VERSION_PRODUCTNAME)" /DVER_COMPANYNAME="$(USD_VERSION_COMPANYNAME)" /DVER_COPYRIGHT="$(USD_VERSION_COPYRIGHT)" /DVER_MAJOR="$(USD_VERSION_MAJOR)" /DVER_MINOR="$(USD_VERSION_MINOR)" /DVER_REVISION="$(USD_VERSION_REVISION)" /DVER_BUILD="$(USD_VERSION_BUILD)" /DUSD_VERSION="$(InstallerOpenUsdVersion)" /DPYTHON_VERSION="$(InstallerPythonVersion)" /DPYSIDE6_VERSION="$(InstallerPySide6Version)" "%(FullPath)"</Command>
       <Outputs Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">$(OutputPath)$(TargetName);AlwaysBuildMe.exe%(Outputs)</Outputs>
       <Outputs Condition="'$(Configuration)|$(Platform)'=='Release|x64'">$(OutputPath)$(TargetName);AlwaysBuildMe.exe%(Outputs)</Outputs>
     </CustomBuild>

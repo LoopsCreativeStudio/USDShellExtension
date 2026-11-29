@@ -67,6 +67,18 @@ def test_prints_one_note_line_only_when_old_crate_files_are_used(tmp_path, capsy
     assert "Update Crate Version" in output
 
 
+def test_counts_a_layer_shared_by_two_stages_once(tmp_path, capsys):
+    write_crate_header(tmp_path / "shared.usd", (0, 7, 0))
+    shared_path = str(tmp_path / "shared.usd")
+
+    # Diff collects the layers of both stages: the same file can come back
+    # twice, with a different case on Windows.
+    UsdCrateCheck.print_deprecated_crate_note([shared_path, shared_path.upper()
+                                               if os.name == "nt" else shared_path])
+
+    assert "1 layer uses the deprecated crate format" in capsys.readouterr().out
+
+
 def test_update_crate_asks_before_touching_files(tmp_path, monkeypatch, capsys):
     write_crate_header(tmp_path / "old.usd", (0, 7, 0))
     monkeypatch.setattr(UsdCrateCheck, "collect_layer_paths", lambda path: [str(tmp_path / "old.usd")])
