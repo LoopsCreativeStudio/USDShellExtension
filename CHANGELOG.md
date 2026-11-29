@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.12.0](https://github.com/LoopsCreativeStudio/USDShellExtension/compare/v1.11.0...v1.12.0) (2026-11-29)
+
+
+### Features
+
+* **crate:** add an update crate version verb to the convert menu ([3797d50](https://github.com/LoopsCreativeStudio/USDShellExtension/commit/3797d50d22323d5f18710527dc7a7c6c1b5272da))
+* **gsplat:** convert gaussian splats between ply, spz and usd from the context menu ([248b174](https://github.com/LoopsCreativeStudio/USDShellExtension/commit/248b1744e154a2a1ca64dd859cba6d0c07429616))
+* **python:** ship Python 3.14 and PySide6 6.12 ([6d17de3](https://github.com/LoopsCreativeStudio/USDShellExtension/commit/6d17de33b4954d25f4bdf73bca5d61e2289ef46d))
+* **render:** bundle the hdParticleField Gaussian splat render delegate ([c3fcde1](https://github.com/LoopsCreativeStudio/USDShellExtension/commit/c3fcde1f778c50e1ea06667111e28c7700ae27af))
+* **usd:** ship OpenUSD 26.11 built from source ([61031cc](https://github.com/LoopsCreativeStudio/USDShellExtension/commit/61031cc217928f0ed95d04f5a0279d13c6fcc290))
+
+
+### Bug Fixes
+
+* **console:** replace the per-file crate deprecation warnings with one summary note ([3797d50](https://github.com/LoopsCreativeStudio/USDShellExtension/commit/3797d50d22323d5f18710527dc7a7c6c1b5272da))
+* **diff:** run the extensionless usddiff script ([61031cc](https://github.com/LoopsCreativeStudio/USDShellExtension/commit/61031cc217928f0ed95d04f5a0279d13c6fcc290))
+* **gsplat:** flip spz splats to y up like ply ([7e20ef7](https://github.com/LoopsCreativeStudio/USDShellExtension/commit/7e20ef793899719e8c4daecef39c601ee405af6d))
+* **gsplat:** keep spz splats as stored since the spz format is y up ([3dbd1bc](https://github.com/LoopsCreativeStudio/USDShellExtension/commit/3dbd1bc8fc55c7b62222e69857bb4abc6225cc9c))
+* **gsplat:** silence the crate warnings of the ply export and explain a stage without splats ([6ccc6e5](https://github.com/LoopsCreativeStudio/USDShellExtension/commit/6ccc6e536cc71f66a91ec11f64f6f6bca10fa801))
+* **validate:** validate with the UsdValidation framework ([61031cc](https://github.com/LoopsCreativeStudio/USDShellExtension/commit/61031cc217928f0ed95d04f5a0279d13c6fcc290))
+* **view:** open layers in usdview and the editor from the usdview composition menu ([7e20ef7](https://github.com/LoopsCreativeStudio/USDShellExtension/commit/7e20ef793899719e8c4daecef39c601ee405af6d))
+
 ## [1.11.0](https://github.com/LoopsCreativeStudio/USDShellExtension/compare/v1.10.5...v1.11.0) (2026-11-27)
 
 
