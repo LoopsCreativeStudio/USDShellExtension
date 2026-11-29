@@ -18,6 +18,11 @@ import traceback
 
 os.environ.pop('PXR_PLUGINPATH_NAME', None)
 
+# Extracted beside this script: one crate note instead of a warning per layer.
+import UsdCrateCheck  # noqa: E402
+
+UsdCrateCheck.silence_crate_warnings()
+
 # Vertex properties every uncompressed 3DGS PLY has (INRIA layout).
 REQUIRED_SPLAT_PROPERTIES = (
     'x', 'y', 'z', 'f_dc_0', 'f_dc_1', 'f_dc_2', 'opacity',
@@ -476,30 +481,42 @@ def write_splat_ply(splat, stage, ply_path):
                                           {1: 0, 4: 1, 9: 2, 16: 3}.get(element_size, -1)))
 
 
-def export_to_ply(input_path):
-    """Export every ParticleField3DGaussianSplat of a USD file to a PLY beside it
+def open_stage(input_path):
+    """Open a USD stage, or raise ValueError when it cannot be opened."""
+    from pxr import Usd
+
+    try:
+        stage = Usd.Stage.Open(input_path)
+    except Exception as error:
+        raise ValueError("cannot open the USD file: %s" % error)
+    if not stage:
+        raise ValueError("cannot open the USD file.")
+    return stage
+
+
+def export_to_ply(stage, input_path):
+    """Export every ParticleField3DGaussianSplat of a USD stage to a PLY beside it
 
     One splat prim gives <name>.ply; several give <name>_<prim name>.ply.
     Existing files are never overwritten (see next_free_path).
 
     Args:
-        input_path (str): Path of the USD file.
+        stage (Usd.Stage): Stage opened on input_path.
+        input_path (str): Path of the USD file, used to name the PLY files.
 
     Returns:
         list: Paths of the PLY files written.
 
     Raises:
-        ValueError: The stage cannot be opened or holds no Gaussian splats.
+        ValueError: The stage holds no Gaussian splats.
     """
-    from pxr import Usd, UsdVol
+    from pxr import UsdVol
 
-    stage = Usd.Stage.Open(input_path)
-    if not stage:
-        raise ValueError("cannot open the USD file.")
     splats = [UsdVol.ParticleField3DGaussianSplat(prim) for prim in stage.Traverse()
               if prim.IsA(UsdVol.ParticleField3DGaussianSplat)]
     if not splats:
-        raise ValueError("no ParticleField3DGaussianSplat prim in this stage.")
+        raise ValueError("this stage has no Gaussian splats (no ParticleField3DGaussianSplat prim), "
+                         "nothing to export.")
 
     source_stem = os.path.splitext(input_path)[0]
     written_paths = []
@@ -524,21 +541,31 @@ def main():
     print("File: %s" % input_path)
     print()
 
+    # Kept to list its layers in the crate note, whatever the export result.
+    stage = None
+    exit_code = 0
     try:
-        output_paths = [convert_to_usd(input_path)] if to_usd else export_to_ply(input_path)
+        if to_usd:
+            output_paths = [convert_to_usd(input_path)]
+        else:
+            stage = open_stage(input_path)
+            output_paths = export_to_ply(stage, input_path)
     except ValueError as error:
         print("Error: %s" % error)
-        return 1
+        exit_code = 1
     except Exception as error:
         print("Error: conversion failed: %s" % error)
         traceback.print_exc()
-        return 1
+        exit_code = 1
+    else:
+        print()
+        print("=" * 72)
+        for output_path in output_paths:
+            print("Saved: %s" % output_path)
 
-    print()
-    print("=" * 72)
-    for output_path in output_paths:
-        print("Saved: %s" % output_path)
-    return 0
+    if stage:
+        UsdCrateCheck.print_deprecated_crate_note(UsdCrateCheck.get_stage_layer_paths(stage))
+    return exit_code
 
 
 if __name__ == '__main__':

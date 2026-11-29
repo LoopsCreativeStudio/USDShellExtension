@@ -2,6 +2,7 @@
 # Licensed under the MIT License. See LICENSE.txt for details.
 """Tests for UsdGaussianSplat.py, the "Convert to USD Gaussian Splat" command."""
 
+import os
 import struct
 import sys
 
@@ -204,6 +205,22 @@ def test_rejects_a_stage_without_gaussian_splats(tmp_path, monkeypatch, capsys):
 
     assert run_main(monkeypatch, tmp_path / "cube.usda") == 1
     assert "no ParticleField3DGaussianSplat" in capsys.readouterr().out
+
+
+def test_export_ends_with_the_crate_note_of_the_stage_layers(tmp_path, monkeypatch, capsys):
+    from pxr import Usd, UsdGeom
+
+    stage = Usd.Stage.CreateNew(str(tmp_path / "cube.usda"))
+    UsdGeom.Cube.Define(stage, "/Cube")
+    stage.Save()
+    monkeypatch.setattr(UsdGaussianSplat.UsdCrateCheck, "print_deprecated_crate_note",
+                        lambda layer_paths: print("NOTE %s" % [os.path.basename(path) for path in layer_paths]))
+
+    run_main(monkeypatch, tmp_path / "cube.usda")
+
+    output = capsys.readouterr().out
+    assert "NOTE ['cube.usda']" in output
+    assert output.index("Error:") < output.index("NOTE")
 
 
 # ---------------------------------------------------------------------------
