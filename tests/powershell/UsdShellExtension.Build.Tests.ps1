@@ -352,7 +352,9 @@ Describe "Copy-WithRetry" {
     }
 }
 
-Describe "Get-OpenUsdLayout" {
+# build-openusd.ps1 runs on Windows only: Join-Path cannot resolve the D:
+# drive of these layouts on the Linux CI runner.
+Describe "Get-OpenUsdLayout" -Skip:(-not $script:onWindows) {
     BeforeAll {
         $script:layout = Get-OpenUsdLayout -Root 'D:\OpenUSD' -OpenUsdVersion 'v26.11.1' -PythonVersion '3.12.10'
     }
@@ -460,7 +462,7 @@ Describe "Copy-OpenUsdLicense" {
     }
 }
 
-Describe "Get-OpenUsdBuildArgument" {
+Describe "Get-OpenUsdBuildArgument" -Skip:(-not $script:onWindows) {
     BeforeAll {
         $layout = Get-OpenUsdLayout -Root 'D:\OpenUSD' -OpenUsdVersion 'v26.11.1' -PythonVersion '3.12.10'
         $script:arguments = Get-OpenUsdBuildArgument -Layout $layout
