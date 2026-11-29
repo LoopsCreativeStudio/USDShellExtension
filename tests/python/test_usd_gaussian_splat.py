@@ -152,6 +152,25 @@ def define_y_up_splat(usd_path, positions, orientations):
     return stage, splat
 
 
+def test_converts_an_spz_flipped_to_y_up_like_a_ply(tmp_path, monkeypatch):
+    from pxr import Usd, UsdGeom
+    import py3dgsSpzToUsd
+
+    # The OpenUSD converter writes the splats as stored (Y down, like PLY);
+    # stand in for it so the test needs no SPZ file.
+    monkeypatch.setattr(py3dgsSpzToUsd, "convert_spz_to_usd",
+                        lambda spz_path, usd_path, prim_name: define_y_up_splat(
+                            usd_path, [(0.0, 1.0, 0.0)], [(1.0, 0.0, 0.0, 0.0)]))
+    (tmp_path / "fish.spz").write_bytes(b"")
+
+    assert run_main(monkeypatch, tmp_path / "fish.spz") == 0
+
+    stage = Usd.Stage.Open(str(tmp_path / "fish.usdc"))
+    xform_ops = UsdGeom.Xformable(stage.GetDefaultPrim()).GetOrderedXformOps()
+    assert [op.GetOpName() for op in xform_ops] == ["xformOp:rotateX"]
+    assert xform_ops[0].Get() == pytest.approx(180.0)
+
+
 def test_round_trip_ply_usd_ply_gives_back_the_source_values(tmp_path, monkeypatch):
     names, source_rows = write_degree_one_splat_ply(tmp_path / "cactus.ply")
     assert run_main(monkeypatch, tmp_path / "cactus.ply") == 0

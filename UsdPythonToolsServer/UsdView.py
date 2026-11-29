@@ -6,6 +6,7 @@
 #   Layer 1: Tf.Error.commentary patch (CP1252/UTF-8 safety).
 #   Layer 2: AppController._openStage patch (sys.exit interception).
 #   Layer 3: loading splash + foreground activation.
+#   Layer 4: run the USD tools of the Composition menu (usdview, usdedit).
 
 import importlib.util
 import os
@@ -376,6 +377,46 @@ try:
 
 except Exception:
     _close_splash()
+
+# ── Layer 4: USD tools spawned by usdview ──────────────────────────────────────
+# "Open Layer In usdview / In Editor" (Composition tab) run usdview and usdedit
+# through pxr.UsdUtils.toolPaths. On Windows it runs an extensionless tool
+# script directly unless a .cmd wrapper sits beside it, and the install has
+# none: CreateProcess fails (WinError 193) and usdview only prints a warning.
+def resolve_spawned_usd_command(name, command, wrapper_path, python_path):
+    """Return the command that runs a USD tool spawned by usdview
+
+    Args:
+        name (str): Tool name ('usdview', 'usdedit', ...).
+        command (list): What toolPaths._ResolveUsdCommand returned, or None.
+        wrapper_path (str): This wrapper, extracted by the server.
+        python_path (str): Python to run the scripts with (pythonw.exe: no
+            console window, the server starts usdview without one).
+
+    Returns:
+        list: The command, unchanged unless it is a lone extensionless script.
+    """
+    if not command or len(command) != 1 or os.path.splitext(command[0])[1]:
+        return command
+    # A new usdview goes through this wrapper again (same patches), while the
+    # server still has it extracted.
+    if name == 'usdview' and os.path.isfile(wrapper_path):
+        return [python_path, wrapper_path, command[0]]
+    return [python_path, command[0]]
+
+
+try:
+    from pxr.UsdUtils import toolPaths as _toolPaths
+
+    _orig_resolve_usd_command = _toolPaths._ResolveUsdCommand
+    _wrapper_path = os.path.abspath(__file__)
+    _pythonw_path = os.path.join(os.path.dirname(sys.executable), 'pythonw.exe')
+    _spawn_python = _pythonw_path if os.path.isfile(_pythonw_path) else sys.executable
+
+    _toolPaths._ResolveUsdCommand = lambda name: resolve_spawned_usd_command(
+        name, _orig_resolve_usd_command(name), _wrapper_path, _spawn_python)
+except Exception:
+    pass
 
 # ── launch usdview ─────────────────────────────────────────────────────────────
 # argv layout: [wrapper.py, usdview_path, usdview_args...]
