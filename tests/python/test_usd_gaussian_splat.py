@@ -152,23 +152,22 @@ def define_y_up_splat(usd_path, positions, orientations):
     return stage, splat
 
 
-def test_converts_an_spz_flipped_to_y_up_like_a_ply(tmp_path, monkeypatch):
+def test_converts_an_spz_without_flip_since_spz_is_y_up(tmp_path, monkeypatch):
     from pxr import Usd, UsdGeom
     import py3dgsSpzToUsd
 
-    # The OpenUSD converter writes the splats as stored (Y down, like PLY);
-    # stand in for it so the test needs no SPZ file.
+    # The SPZ spec stores positions in RUB (Y up), unlike PLY (RDF, Y down):
+    # nothing to add to what the OpenUSD converter writes. Stand in for it so
+    # the test needs no SPZ file.
     monkeypatch.setattr(py3dgsSpzToUsd, "convert_spz_to_usd",
                         lambda spz_path, usd_path, prim_name: define_y_up_splat(
                             usd_path, [(0.0, 1.0, 0.0)], [(1.0, 0.0, 0.0, 0.0)]))
-    (tmp_path / "fish.spz").write_bytes(b"")
+    (tmp_path / "lizard.spz").write_bytes(b"")
 
-    assert run_main(monkeypatch, tmp_path / "fish.spz") == 0
+    assert run_main(monkeypatch, tmp_path / "lizard.spz") == 0
 
-    stage = Usd.Stage.Open(str(tmp_path / "fish.usdc"))
-    xform_ops = UsdGeom.Xformable(stage.GetDefaultPrim()).GetOrderedXformOps()
-    assert [op.GetOpName() for op in xform_ops] == ["xformOp:rotateX"]
-    assert xform_ops[0].Get() == pytest.approx(180.0)
+    stage = Usd.Stage.Open(str(tmp_path / "lizard.usdc"))
+    assert UsdGeom.Xformable(stage.GetDefaultPrim()).GetOrderedXformOps() == []
 
 
 def test_round_trip_ply_usd_ply_gives_back_the_source_values(tmp_path, monkeypatch):
