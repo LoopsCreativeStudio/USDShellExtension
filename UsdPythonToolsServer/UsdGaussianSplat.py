@@ -7,7 +7,7 @@
 #   the source, by a buffer-based reader that gives the same result as the
 #   OpenUSD converter (py3dgsPlyToUsd.py) without a Python object per value;
 # - .spz: the same, by the OpenUSD converter py3dgsSpzToUsd.py, extracted
-#   beside this script, then given the same Y up flip as PLY;
+#   beside this script (SPZ is Y up already: no flip);
 # - .usd*: each ParticleField3DGaussianSplat to an uncompressed 3DGS PLY
 #   beside the source, never overwriting an existing file.
 # argv layout: [script.py, file.ply|file.spz|file.usd]
@@ -248,21 +248,6 @@ def convert_ply_to_usd(ply_path, usd_path, prim_name):
     stage.Save()
 
 
-def flip_splats_to_y_up(usd_path):
-    """Add the 180 degree rotateX of convert_ply_to_usd to every splat prim of a USD file
-
-    Args:
-        usd_path (str): Path of a USD file written by the SPZ converter.
-    """
-    from pxr import Usd, UsdGeom, UsdVol
-
-    stage = Usd.Stage.Open(usd_path)
-    for prim in stage.Traverse():
-        if prim.IsA(UsdVol.ParticleField3DGaussianSplat):
-            UsdGeom.Xformable(prim).AddRotateXOp().Set(180.0)
-    stage.Save()
-
-
 def convert_to_usd(input_path):
     """Convert a .ply or .spz Gaussian splat file to <name>.usdc beside it
 
@@ -289,11 +274,11 @@ def convert_to_usd(input_path):
             raise ValueError(reason)
         convert_ply_to_usd(input_path, output_path, prim_name)
     elif extension == '.spz':
-        # SPZ files hold the splats as trained, Y down like PLY, and the
-        # OpenUSD converter writes them as is: flip them afterwards.
+        # The SPZ spec stores positions in RUB (Y up, like the stage), unlike
+        # PLY (RDF, Y down): no flip. A file saved without conversion by the
+        # spz library (UNSPECIFIED) stays Y down; the header cannot tell.
         import py3dgsSpzToUsd
         py3dgsSpzToUsd.convert_spz_to_usd(input_path, output_path, prim_name)
-        flip_splats_to_y_up(output_path)
     else:
         raise ValueError("unsupported file type '%s' (expected .ply or .spz)." % source_extension)
     return output_path
