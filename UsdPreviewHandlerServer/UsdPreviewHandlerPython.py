@@ -673,13 +673,11 @@ def main():
         pass
 
     # A stage of Gaussian splats only is shown with hdParticleField (Storm
-    # draws no splat); set before buildContextMenu checks the renderer.
+    # draws no splat). Read now, while the stage is still held.
     try:
         splat_renderer = splat_renderer_for_stage(stage)
-        if splat_renderer:
-            window.view.SetRendererPlugin(splat_renderer)
     except Exception:
-        pass
+        splat_renderer = None
 
     stage = None
 
@@ -690,6 +688,27 @@ def main():
     window.view.glDraw()
 
     window.buildContextMenu()
+
+    def switch_to_splat_renderer():
+        """Switch to the splat renderer once the view has created its renderer
+
+        usdStageView creates its renderer at the first paint, in the event
+        loop; before that SetRendererPlugin does nothing. Poll until the
+        renderer exists, switch, then check the renderer in the context menu.
+        """
+        if not window.view.GetCurrentRendererId():
+            QTimer.singleShot(100, switch_to_splat_renderer)
+            return
+        try:
+            window.view.SetRendererPlugin(splat_renderer)
+        except Exception:
+            return
+        current_renderer_id = window.view.GetCurrentRendererId()
+        for action in window.rendererPluginActionGroup.actions():
+            action.setChecked(action.pluginType == current_renderer_id)
+
+    if splat_renderer:
+        QTimer.singleShot(0, switch_to_splat_renderer)
 
     # Re-frame once the event loop has processed the first scene population.
     # Covers scenes where the initial BBox (e.g. PointInstancer extent) is not
