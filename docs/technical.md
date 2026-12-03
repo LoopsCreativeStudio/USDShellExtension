@@ -305,6 +305,8 @@ The cost is a build of one to two hours per OpenUSD or Python version. Each step
 
 `build-openusd.ps1` assembles its install folder in the layout `build.ps1` expects (`python\`, `pip-packages\`, `PACKAGE-LICENSES\`), and `USD_SDK` in `.env` points to it. The product layout does not change: `build.ps1` copies the `pxr` package from `lib\site-packages` to `lib\python`.
 
+Building from source also lets the project patch OpenUSD: `build-openusd.ps1` applies `patches\openusd\*.patch` to the clone before the build (see the README there). The only patch speeds up `hdParticleField`, the sample delegate that draws Gaussian splats: frames stop as soon as the camera moves, the splats are sorted once per view and drawn in parallel, with the same image. `tools\bench_splat.py` measures the load, frame and navigation times of splat scenes against a reference run.
+
 ### Dependency notes
 
 - **pxr_boost**: `usd_boost.lib` / `usd_boost.dll`. Use `#include <pxr/external/boost/python.hpp>` and `namespace pxr_boost::python`.

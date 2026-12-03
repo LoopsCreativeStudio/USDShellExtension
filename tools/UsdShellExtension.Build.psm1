@@ -471,6 +471,37 @@ function Get-OpenUsdBuildArgument {
     )
 }
 
+function Invoke-OpenUsdPatch {
+    <#
+        Apply the *.patch files of PatchDirectory to the OpenUSD clone in
+        Source, in name order, with "git apply". A patch already applied
+        (its reverse applies) is skipped, so a second build changes nothing.
+        A patch that neither applies nor is applied throws: it no longer
+        matches the sources (new OpenUSD version) and must be updated.
+        Whitespace is ignored because the clone may hold CRLF line endings.
+        Returns the names of the patches applied by this call.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$Source,
+        [Parameter(Mandatory)][string]$PatchDirectory
+    )
+
+    if (-not (Test-Path -LiteralPath $PatchDirectory)) { return }
+    $patches = Get-ChildItem -LiteralPath $PatchDirectory -Filter '*.patch' -File | Sort-Object Name
+    foreach ($patch in $patches) {
+        & git -C $Source apply --check --reverse --ignore-whitespace $patch.FullName 2>$null
+        if ($LASTEXITCODE -eq 0) { continue }
+
+        & git -C $Source apply --check --ignore-whitespace $patch.FullName 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            throw "Patch $($patch.Name) does not apply to $Source. Update it for this OpenUSD version."
+        }
+        & git -C $Source apply --ignore-whitespace $patch.FullName
+        if ($LASTEXITCODE -ne 0) { throw "git apply failed for $($patch.Name) with exit code $LASTEXITCODE" }
+        $patch.Name
+    }
+}
+
 function Get-PathWithoutEntry {
     <#
         Return a PATH string without the entries that match one of the
@@ -580,7 +611,7 @@ Export-ModuleMember -Function @(
     'Write-Step', 'Write-Detail', 'Write-Item', 'Write-Removed',
     'Copy-WithRetry', 'Invoke-Robocopy', 'Find-NonRedistributableFile',
     'Copy-ThirdPartyLicense', 'Write-Sha256File',
-    'Get-OpenUsdLayout', 'Get-OpenUsdBuildArgument', 'Get-PathWithoutEntry',
+    'Get-OpenUsdLayout', 'Get-OpenUsdBuildArgument', 'Invoke-OpenUsdPatch', 'Get-PathWithoutEntry',
     'Get-LicenseComponentName', 'Copy-OpenUsdLicense', 'Get-ProjectPythonVersion', 'Get-VersionedPythonDll',
     'Get-SdkComponentVersion'
 )

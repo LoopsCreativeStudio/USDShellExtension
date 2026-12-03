@@ -15,7 +15,8 @@
        with headers and import libraries) and installs the Python packages
        usdview needs (PySide6, PyOpenGL, Jinja2, MarkupSafe) in a separate
        pip-packages folder, as in the NVIDIA package.
-    3. Clones the OpenUSD release tag.
+    3. Clones the OpenUSD release tag, then applies patches\openusd\*.patch
+       (faster Gaussian splat drawing in hdParticleField).
     4. Runs build_scripts\build_usd.py with that Python, in a clean
        environment: Visual Studio x64 variables, no Strawberry Perl, no other
        Python on PATH, no PYTHONHOME, PYTHONPATH limited to pip-packages.
@@ -245,6 +246,14 @@ if (Test-Path (Join-Path $layout.Source "build_scripts\build_usd.py")) {
     if ($LASTEXITCODE -ne 0) { throw "git clone failed with exit code $LASTEXITCODE" }
     Write-Item "Cloned in $($layout.Source)"
 }
+
+# Local fixes to the OpenUSD sources (patches\openusd\*.patch, see the README
+# there). Already applied patches are skipped; build_usd.py then rebuilds only
+# what they changed.
+$patchDirectory = Join-Path $PSScriptRoot "patches\openusd"
+$appliedPatches = @(Invoke-OpenUsdPatch -Source $layout.Source -PatchDirectory $patchDirectory)
+foreach ($patchName in $appliedPatches) { Write-Item "Patch applied: $patchName" }
+if (-not $appliedPatches) { Write-Item "Patches already applied" }
 
 # ---------------------------------------------------------------------------
 # 4. Build (build_usd.py skips the dependencies already installed)

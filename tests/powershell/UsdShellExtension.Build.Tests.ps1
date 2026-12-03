@@ -35,7 +35,7 @@ Describe "Module exports" {
             'Write-Detail', 'Write-Item', 'Write-Removed', 'Write-Sha256File', 'Write-Step',
             'Get-OpenUsdLayout', 'Get-OpenUsdBuildArgument', 'Get-PathWithoutEntry',
             'Get-LicenseComponentName', 'Copy-OpenUsdLicense', 'Get-ProjectPythonVersion', 'Get-VersionedPythonDll',
-            'Get-SdkComponentVersion'
+            'Get-SdkComponentVersion', 'Invoke-OpenUsdPatch'
         ) | Sort-Object
         $exported | Should -Be $expected
     }
@@ -596,5 +596,56 @@ Describe "Get-SdkComponentVersion" {
 
     It "throws when a version cannot be found" {
         { Get-SdkComponentVersion -SdkRoot (Join-Path $TestDrive 'missing-sdk') } | Should -Throw '*pxr.h*'
+    }
+}
+
+Describe "Invoke-OpenUsdPatch" {
+    BeforeAll {
+        # A one-file git repository standing in for the OpenUSD clone, and
+        # a patch made from an edit of that file.
+        function New-PatchedSource {
+            param([string]$Root)
+            $source = Join-Path $Root 'src'
+            $patches = Join-Path $Root 'patches'
+            New-Item -ItemType Directory -Force $source, $patches | Out-Null
+            git -C $source init --quiet
+            Set-Content -Path (Join-Path $source 'renderer.cpp') -Value @('int a = 1;', 'int b = 2;')
+            git -C $source -c user.name=test -c user.email=test@example.com -c core.autocrlf=false add renderer.cpp
+            git -C $source -c user.name=test -c user.email=test@example.com commit --quiet -m init
+            Set-Content -Path (Join-Path $source 'renderer.cpp') -Value @('int a = 1;', 'int b = 3;')
+            git -C $source diff | Set-Content -Path (Join-Path $patches '0001-change-b.patch')
+            git -C $source checkout --quiet -- renderer.cpp
+            [pscustomobject]@{ Source = $source; Patches = $patches }
+        }
+    }
+
+    It "applies the patches not applied yet and returns their names" {
+        $tree = New-PatchedSource -Root (Join-Path $TestDrive 'apply')
+
+        $applied = @(Invoke-OpenUsdPatch -Source $tree.Source -PatchDirectory $tree.Patches)
+
+        $applied | Should -Be @('0001-change-b.patch')
+        (Get-Content (Join-Path $tree.Source 'renderer.cpp'))[1] | Should -Be 'int b = 3;'
+    }
+
+    It "skips a patch already applied, so a second build changes nothing" {
+        $tree = New-PatchedSource -Root (Join-Path $TestDrive 'twice')
+        Invoke-OpenUsdPatch -Source $tree.Source -PatchDirectory $tree.Patches | Out-Null
+
+        @(Invoke-OpenUsdPatch -Source $tree.Source -PatchDirectory $tree.Patches).Count | Should -Be 0
+        (Get-Content (Join-Path $tree.Source 'renderer.cpp'))[1] | Should -Be 'int b = 3;'
+    }
+
+    It "throws when a patch no longer applies, naming it" {
+        $tree = New-PatchedSource -Root (Join-Path $TestDrive 'conflict')
+        Set-Content -Path (Join-Path $tree.Source 'renderer.cpp') -Value @('int a = 1;', 'int b = 9;')
+
+        { Invoke-OpenUsdPatch -Source $tree.Source -PatchDirectory $tree.Patches } | Should -Throw '*0001-change-b.patch*'
+    }
+
+    It "returns nothing when there is no patch folder" {
+        $tree = New-PatchedSource -Root (Join-Path $TestDrive 'none')
+
+        @(Invoke-OpenUsdPatch -Source $tree.Source -PatchDirectory (Join-Path $TestDrive 'missing')).Count | Should -Be 0
     }
 }

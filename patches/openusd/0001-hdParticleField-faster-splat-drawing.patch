@@ -1,0 +1,663 @@
+hdParticleField: faster Gaussian splat drawing
+
+The sample render delegate draws every splat on one core, re-sorts all of
+them with a matrix transform in each comparison, and cannot stop a frame
+when the camera moves, so navigation waits for every full frame.
+
+- Stop a frame early: the render thread is polled every 4096 splats.
+- Sort once per view: depth computed once per splat in parallel, splats
+  behind the camera or fully transparent left out, WorkParallelSort with
+  ties ordered by splat index (same view, same image).
+- Draw in parallel: splats projected in parallel, then the image is drawn
+  in bands of 16 rows, one band per task, each band visiting its splats in
+  the sorted order. Every pixel gets the same splats in the same order with
+  the same arithmetic, so the image is identical to the single threaded one.
+- Null-initialize the AOV buffer pointers of the render loop.
+
+Applies to OpenUSD v26.11.1 (extras/imaging/examples/hdParticleField).
+
+diff --git a/extras/imaging/examples/hdParticleField/CMakeLists.txt b/extras/imaging/examples/hdParticleField/CMakeLists.txt
+index 0a745bf..e7d52e9 100644
+--- a/extras/imaging/examples/hdParticleField/CMakeLists.txt
++++ b/extras/imaging/examples/hdParticleField/CMakeLists.txt
+@@ -6,6 +6,7 @@ pxr_plugin(${PXR_PACKAGE}
+         hd
+         tf
+         usdVol
++        work
+ 
+     PUBLIC_CLASSES
+         debugCodes
+diff --git a/extras/imaging/examples/hdParticleField/gsRenderer.cpp b/extras/imaging/examples/hdParticleField/gsRenderer.cpp
+index f68b1e8..f3d8cb8 100644
+--- a/extras/imaging/examples/hdParticleField/gsRenderer.cpp
++++ b/extras/imaging/examples/hdParticleField/gsRenderer.cpp
+@@ -14,8 +14,12 @@
+ #include "pxr/base/gf/matrix3f.h"
+ #include "pxr/base/gf/vec2f.h"
+ #include "pxr/base/gf/vec4f.h"
++#include "pxr/base/work/loops.h"
++#include "pxr/base/work/sort.h"
+ 
+ #include <algorithm>
++#include <cstdint>
++#include <limits>
+ #include <memory>
+ #include <vector>
+ #include <mutex>
+@@ -44,12 +48,6 @@ GfVec3f clamp01(GfVec3f v) {
+ }
+ 
+ struct Splat {
+-    // currently using camera z depth - but could use distance from camera -
+-    // different sorting metrics in different files?
+-    float getDepth(const GfMatrix4f& worldToViewMtx) const {
+-        return worldToViewMtx.Transform(position)[2];
+-    }
+-
+     GfVec3f getColor(const GfVec3f& camDir) const {
+         unsigned int sh_size = sh_weights.size();
+ 
+@@ -144,29 +142,79 @@ class GaussianSplatsRenderer::Impl {
+         _worldToViewMtx     = m;
+         _needsIndicesSorted = true;
+     }
+-    void setProjMatrix(const GfMatrix4f& m) { _projMatrix = m; }
++    // The sort also culls the splats behind the camera, which depends on the
++    // projection.
++    void setProjMatrix(const GfMatrix4f& m) {
++        _projMatrix         = m;
++        _needsIndicesSorted = true;
++    }
+     void addGaussianSplats(const std::string& splatName,
+                            GaussianSplats::Ptr newSplats);
+     void removeGaussianSplats(const std::string& splatName);
+     bool renderGaussianSplatScene(
+         HdParticleFieldRenderBuffer* colorRenderBuffer,
+         HdParticleFieldRenderBuffer* depthRenderBuffer,
+-        HdParticleFieldRenderBuffer* primIDRenderBuffer) const;
++        HdParticleFieldRenderBuffer* primIDRenderBuffer,
++        HdRenderThread* renderThread) const;
+ 
+   private:
++    // Rebuild the list of splats to draw, ordered from back to front.
++    //
++    // The depth of each splat is computed once (in parallel) instead of in
++    // every comparison of the sort. The splats the render loop would skip
++    // anyway, fully transparent or behind the camera, are left out, so they
++    // are neither sorted nor visited. Equal depths are ordered by splat
++    // index, so that the same view always gives the same image.
+     void updateSortedIndices() const {
+-        std::sort(
+-            _sortedIndices.begin(), _sortedIndices.end(),
+-            [&](const Index& a, const Index& b) {
+-                // needs to return true if the first element `a` is "less" or
+-                // "before" in the list than the second element `b` we want the
+-                // sorted list to be directly renderable, so the splats should
+-                // be ordered from back to front which means we want to return
+-                // true if the first splat is "deeper" ie. larger depth, than
+-                // the second splat.
+-                return _splats[a.first][a.second].getDepth(_worldToViewMtx) <
+-                       _splats[b.first][b.second].getDepth(_worldToViewMtx);
++        // Flat numbering of the splats over every set.
++        std::vector<size_t> setStarts(_splats.size() + 1, 0);
++        for (size_t set = 0; set < _splats.size(); ++set) {
++            setStarts[set + 1] = setStarts[set] + _splats[set].size();
++        }
++        const size_t splatCount = setStarts.back();
++
++        // One key per splat; culled splats get an infinite depth and are
++        // trimmed after the sort.
++        constexpr float culledDepth = std::numeric_limits<float>::infinity();
++        _sortedIndices.resize(splatCount);
++        for (size_t set = 0; set < _splats.size(); ++set) {
++            const SplatVector& splats = _splats[set];
++            const size_t start = setStarts[set];
++            WorkParallelForN(splats.size(), [&](size_t begin, size_t end) {
++                for (size_t i = begin; i < end; ++i) {
++                    const Splat& splat = splats[i];
++                    SortKey& key = _sortedIndices[start + i];
++                    key.set   = static_cast<uint32_t>(set);
++                    key.splat = static_cast<uint32_t>(i);
++                    key.depth = culledDepth;
++                    if (splat.opacity <= 0.0) {
++                        continue;
++                    }
++                    const GfVec4f cameraPos =
++                        GfVec4f(splat.position[0], splat.position[1],
++                                splat.position[2], 1) * _worldToViewMtx;
++                    if ((cameraPos * _projMatrix)[3] < 0) {
++                        continue;
++                    }
++                    key.depth = cameraPos[2];
++                }
++            });
++        }
++
++        // Back to front is ascending view space z (the camera looks down -z).
++        WorkParallelSort(&_sortedIndices,
++            [](const SortKey& a, const SortKey& b) {
++                if (a.depth != b.depth) {
++                    return a.depth < b.depth;
++                }
++                return a.set != b.set ? a.set < b.set : a.splat < b.splat;
+             });
++
++        // Trim the culled splats, now at the end.
++        const auto firstCulled = std::lower_bound(
++            _sortedIndices.begin(), _sortedIndices.end(), culledDepth,
++            [](const SortKey& key, float depth) { return key.depth < depth; });
++        _sortedIndices.erase(firstCulled, _sortedIndices.end());
+         _needsIndicesSorted = false;
+     }
+ 
+@@ -179,9 +227,14 @@ class GaussianSplatsRenderer::Impl {
+     std::vector<std::string> _splatNames;
+     std::vector<int> _splatPrimIDs;
+ 
+-    // mutable data storage for sorting the splats.
+-    typedef std::pair<size_t, size_t> Index;
+-    mutable std::vector<Index> _sortedIndices;
++    // mutable data storage for sorting the splats: the visible splats from
++    // back to front, rebuilt when the view or the scene changes.
++    struct SortKey {
++        float depth;
++        uint32_t set;
++        uint32_t splat;
++    };
++    mutable std::vector<SortKey> _sortedIndices;
+     mutable bool _needsIndicesSorted{true};
+ 
+     GfMatrix4f _worldToViewMtx;
+@@ -308,15 +361,7 @@ void GaussianSplatsRenderer::Impl::addGaussianSplats(
+         _splatNames.emplace_back(splatName);
+         _splatPrimIDs.emplace_back(newSplats->primID);
+ 
+-        // we need the index of the set of splats we've just added to add to the
+-        // indices to be sorted.
+-        size_t i = _splats.size() - 1;
+-
+-        // add new indices for each of the splats that have been added in this
+-        // set.
+-        for (size_t j = 0, m = _splats[i].size(); j < m; ++j) {
+-            _sortedIndices.emplace_back(Index({i, j}));
+-        }
++        // The sorted list is rebuilt from every set at the next render.
+         _needsIndicesSorted = true;
+     }
+ }
+@@ -333,15 +378,6 @@ void GaussianSplatsRenderer::Impl::removeGaussianSplats(
+ 
+     size_t offset   = nameIt - _splatNames.begin();
+ 
+-    std::vector<Index> oldIndices = _sortedIndices;
+-
+-    _sortedIndices.clear();
+-    for (const auto& it : oldIndices) {
+-        if (it.first != offset) {
+-            _sortedIndices.emplace_back(it);
+-        }
+-    }
+-
+     auto splatIt       = _splats.begin() + offset;
+     auto splatPrimIDIt = _splatPrimIDs.begin() + offset;
+ 
+@@ -351,13 +387,15 @@ void GaussianSplatsRenderer::Impl::removeGaussianSplats(
+     splatIt->clear();
+     *splatPrimIDIt      = -1;
+ 
+-    _needsIndicesSorted = false;
++    // Rebuilt without the removed set at the next render.
++    _needsIndicesSorted = true;
+ }
+ 
+ bool GaussianSplatsRenderer::Impl::renderGaussianSplatScene(
+     HdParticleFieldRenderBuffer* colorRenderBuffer,
+     HdParticleFieldRenderBuffer* depthRenderBuffer,
+-    HdParticleFieldRenderBuffer* primIDRenderBuffer) const
++    HdParticleFieldRenderBuffer* primIDRenderBuffer,
++    HdRenderThread* renderThread) const
+ {
+     if (_needsIndicesSorted) {
+         updateSortedIndices();
+@@ -399,142 +437,257 @@ bool GaussianSplatsRenderer::Impl::renderGaussianSplatScene(
+            _worldToViewMtx[0][1], _worldToViewMtx[1][1], _worldToViewMtx[2][1],
+            _worldToViewMtx[0][2], _worldToViewMtx[1][2], _worldToViewMtx[2][2]);
+ 
+-    // loop over the sorted splat indices and render the splats from back to
+-    // front - overing the splats as we go.
+-    for (const Index &splat_index: _sortedIndices) {
+-        const Splat &splat = _splats[splat_index.first][splat_index.second];
++    // The splats are drawn in two passes so that every core works:
++    // 1. project each sorted splat to the screen (independent per splat),
++    // 2. split the image in horizontal bands and draw each band on its own
++    //    thread, visiting its splats in the sorted back to front order.
++    // Every pixel receives the same splats in the same order with the same
++    // arithmetic as a single threaded loop, so the image is identical.
++
++    // A stopped frame is not an error: the render thread restarts it with
++    // the new camera or scene.
++    auto stopRequested = [renderThread]() {
++        return renderThread && renderThread->IsStopRequested();
++    };
++
++    // Screen footprint and shading of one splat, from the projection pass.
++    struct ProjectedSplat {
++        GfRect2i splatROI;           // pixel bounds of the 3 sigma ellipse
++        GfVec2f bboxsize_cam;        // half size of the bounds, camera space
++        GfVec2f bbox_cam_step_per_pixel;
++        GfVec3f conic;               // inverse 2D covariance
++        GfVec3f color;
++        float opacity;
++        float depth;
++        int primID;
++        bool visible;                // false: nothing to draw in the image
++    };
++    const size_t sortedCount = _sortedIndices.size();
++    std::vector<ProjectedSplat> projected(sortedCount);
++
++    // Pass 1: projection, in parallel; same math as the original loop.
++    WorkParallelForN(sortedCount, [&](size_t begin, size_t end) {
++        for (size_t sortedIndex = begin; sortedIndex < end; ++sortedIndex) {
++            ProjectedSplat& out = projected[sortedIndex];
++            out.visible = false;
++            if (stopRequested()) {
++                return;
++            }
++            const SortKey& splat_index = _sortedIndices[sortedIndex];
++            const Splat &splat = _splats[splat_index.set][splat_index.splat];
+ 
+-        // skip any splats that are completely transparent
+-        if (splat.opacity <= 0.0) {
+-            continue;
+-        }
++            // skip any splats that are completely transparent
++            if (splat.opacity <= 0.0) {
++                continue;
++            }
+ 
+-        GfVec4f cameraPos =
+-            GfVec4f(splat.position[0], splat.position[1], splat.position[2], 1)
+-            * _worldToViewMtx;
+-        GfVec4f ndcPos    = cameraPos * _projMatrix;
+-        if (ndcPos[3] < 0) {
+-            continue;
+-        }
++            GfVec4f cameraPos =
++                GfVec4f(splat.position[0], splat.position[1],
++                        splat.position[2], 1) * _worldToViewMtx;
++            GfVec4f ndcPos    = cameraPos * _projMatrix;
++            if (ndcPos[3] < 0) {
++                continue;
++            }
++
++            GfVec2f pos_ndc_2d =
++                GfVec2f(ndcPos[0] / ndcPos[3], ndcPos[1] / ndcPos[3]);
++
++            float txtz     = cameraPos[0] / cameraPos[2];
++            float tytz     = cameraPos[1] / cameraPos[2];
++
++            float tx       = std::min(limx, std::max(-limx, txtz)) * cameraPos[2];
++            float ty       = std::min(limy, std::max(-limy, tytz)) * cameraPos[2];
++            float tz       = cameraPos[2];
++
++            GfMatrix3f J(
++                    focal / tz, 0.0, -(focal * tx) / (tz * tz),
++                    0.0, focal / tz, -(focal * ty) / (tz * tz),
++                    0.0, 0.0, 0.0);
++            GfMatrix3f T     = J * W;
++            GfMatrix3f cov   = T * splat.cov3D * T.GetTranspose();
++
++            GfMatrix2f cov2d =
++                GfMatrix2f(cov[0][0], cov[0][1], cov[1][0], cov[1][1]);
+ 
+-        GfVec2f pos_ndc_2d =
+-            GfVec2f(ndcPos[0] / ndcPos[3], ndcPos[1] / ndcPos[3]);
++            double det   = cov2d.GetDeterminant();
++            if (det == 0.0)
++                continue;
+ 
+-        float txtz     = cameraPos[0] / cameraPos[2];
+-        float tytz     = cameraPos[1] / cameraPos[2];
++            GfVec2f bboxsize_cam(3.0f * std::sqrt(cov2d[0][0]),
++                                 3.0f * std::sqrt(cov2d[1][1]));
+ 
+-        float tx       = std::min(limx, std::max(-limx, txtz)) * cameraPos[2];
+-        float ty       = std::min(limy, std::max(-limy, tytz)) * cameraPos[2];
+-        float tz       = cameraPos[2];
++            GfVec2f bboxsize_ndc = GfCompDiv(bboxsize_cam, wh) * 2.0f;
+ 
+-        GfMatrix3f J(
+-                focal / tz, 0.0, -(focal * tx) / (tz * tz),
+-                0.0, focal / tz, -(focal * ty) / (tz * tz),
+-                0.0, 0.0, 0.0);
+-        GfMatrix3f T     = J * W;
+-        GfMatrix3f cov   = T * splat.cov3D * T.GetTranspose();
++            GfVec2f bbox_ndc_min    = -bboxsize_ndc + pos_ndc_2d;
++            GfVec2f bbox_ndc_max    =  bboxsize_ndc + pos_ndc_2d;
+ 
+-        GfMatrix2f cov2d =
+-            GfMatrix2f(cov[0][0], cov[0][1], cov[1][0], cov[1][1]);
++            GfVec2f bbox_screen_min = GfCompMult(bbox_ndc_min + oneVec, half_wh);
++            GfVec2f bbox_screen_max = GfCompMult(bbox_ndc_max + oneVec, half_wh);
+ 
+-        double det   = cov2d.GetDeterminant();
+-        if (det == 0.0)
+-            continue;
++            int x1 = static_cast<int>(floor(bbox_screen_min[0]));
++            int y1 = static_cast<int>(floor(bbox_screen_min[1]));
+ 
+-        GfVec2f bboxsize_cam(3.0f * std::sqrt(cov2d[0][0]),
+-                             3.0f * std::sqrt(cov2d[1][1]));
++            int x2 = static_cast<int>(ceil(bbox_screen_max[0]));
++            int y2 = static_cast<int>(ceil(bbox_screen_max[1]));
+ 
+-        GfVec2f bboxsize_ndc = GfCompDiv(bboxsize_cam, wh) * 2.0f;
++            if (x1 > w || x2 < 0 || y1 > h || y2 < 0) {
++                // if the entire splat bound is outside the image then we can
++                // skip the whole splat
++                continue;
++            }
++
++            GfVec2i splatPixelSize = GfVec2i(x2 - x1, y2 - y1);
+ 
+-        GfVec2f bbox_ndc_min    = -bboxsize_ndc + pos_ndc_2d;
+-        GfVec2f bbox_ndc_max    =  bboxsize_ndc + pos_ndc_2d;
++            // calculate the conic for the gaussian falloff.
++            double det_inv = 1.0 / det;
++            out.conic = GfVec3f(cov2d[1][1] * det_inv,
++                                -cov2d[0][1] * det_inv,
++                                cov2d[0][0] * det_inv);
+ 
+-        GfVec2f bbox_screen_min = GfCompMult(bbox_ndc_min + oneVec, half_wh);
+-        GfVec2f bbox_screen_max = GfCompMult(bbox_ndc_max + oneVec, half_wh);
++            GfVec3f camera_dir = splat.position - cam_loc;
++            GfNormalize(&camera_dir);
+ 
+-        int x1 = static_cast<int>(floor(bbox_screen_min[0]));
+-        int y1 = static_cast<int>(floor(bbox_screen_min[1]));
++            out.color   = splat.getColor(camera_dir);
++            out.opacity = splat.opacity;
++            out.depth   = ndcPos[2];
++            out.primID  = _splatPrimIDs[splat_index.set];
+ 
+-        int x2 = static_cast<int>(ceil(bbox_screen_max[0]));
+-        int y2 = static_cast<int>(ceil(bbox_screen_max[1]));
++            // step in camera space of the splat for each pixel.
++            out.bboxsize_cam = bboxsize_cam;
++            out.bbox_cam_step_per_pixel =
++                GfCompDiv(bboxsize_cam * 2.0f, splatPixelSize);
+ 
+-        if (x1 > w || x2 < 0 || y1 > h || y2 < 0) {
+-            // if the entire splat bound is outside the image then we can skip
+-            // the whole splat
+-            continue;
++            out.splatROI = GfRect2i({x1, y1}, {x2, y2});
++            out.visible  = true;
+         }
++    });
++    if (stopRequested()) {
++        return true;
++    }
+ 
+-        GfVec2i splatPixelSize = GfVec2i(x2 - x1, y2 - y1);
+-
+-        // calculate the conic for the gaussian falloff.
+-        double det_inv = 1.0 / det;
+-        GfVec3f conic = GfVec3f(cov2d[1][1] * det_inv, -cov2d[0][1] * det_inv,
+-                        cov2d[0][0] * det_inv);
+-
+-        GfVec3f camera_dir = splat.position - cam_loc;
+-        GfNormalize(&camera_dir);
+-
+-        GfVec3f splat_color = splat.getColor(camera_dir);
+-        float splat_depth = ndcPos[2];
+-        int splat_primID = _splatPrimIDs[splat_index.first];
+-
+-        // step in camera space of the splat for each pixel.
+-        GfVec2f bbox_cam_step_per_pixel =
+-            GfCompDiv(bboxsize_cam * 2.0f, splatPixelSize);
+-
+-        // calculate an OIIO ROI for the region covered by the splat.
+-        GfRect2i splatROI = GfRect2i({x1, y1}, {x2, y2});
+-
+-        // clip the splatROI to the image
+-        GfRect2i clippedSplatROI = splatROI.GetIntersection(imageROI);
+-
+-        for (int y = clippedSplatROI.GetMin()[1];
+-             y < clippedSplatROI.GetMax()[1]; ++y)
+-        {
+-            for (int x = clippedSplatROI.GetMin()[0];
+-                 x < clippedSplatROI.GetMax()[0]; ++x)
+-            {
+-                GfVec2i imagePixelIndex(x, y);
+-                GfVec2i splatPixelIndex = imagePixelIndex - splatROI.GetMin();
+-
+-                // calculate the corresponding point in camera space.
+-                GfVec2f pixel_cam = GfVec2f(
+-                    -bboxsize_cam[0] +
+-                        splatPixelIndex[0] * bbox_cam_step_per_pixel[0],
+-                    -bboxsize_cam[1] +
+-                        splatPixelIndex[1] * bbox_cam_step_per_pixel[1]);
+-
+-                // calculate the gaussian falloff in the space of the splat.
+-                // (note we defer the outer exp() call to after the early exit)
+-                double power = -(conic[0] * pow(pixel_cam[0], 2) +
+-                                 conic[2] * pow(pixel_cam[1], 2)) / 2.0 -
+-                    (conic[1] * pixel_cam[0] * pixel_cam[1]);
+-                if (power > 0)
+-                    continue;
+-
+-                float alpha = splat.opacity * exp(power);
+-                if (alpha <= 0)
+-                    continue;
+-                alpha = std::min(0.99f, alpha);
+-
+-                if (alpha > 0.1) {
+-                    if (primIDRenderBuffer) {
+-                        primIDRenderBuffer->Write(
+-                            imagePixelIndex, 1, &splat_primID);
+-                    }
+-                    if (depthRenderBuffer) {
+-                        depthRenderBuffer->Write(
+-                            imagePixelIndex, 1, &splat_depth);
++    // Pass 2: list, for each band of rows, the splats that cover it, in
++    // sorted order (a count, then a fill of one flat array).
++    constexpr int bandHeight = 16;
++    const int bandCount = (h + bandHeight - 1) / bandHeight;
++    if (bandCount <= 0) {
++        return true;
++    }
++    // Rows [first, last) of the splat clipped to the image; false if empty.
++    auto clippedRows = [&](const ProjectedSplat& splat, int* first, int* last) {
++        const GfRect2i clipped = splat.splatROI.GetIntersection(imageROI);
++        *first = clipped.GetMin()[1];
++        *last  = clipped.GetMax()[1];
++        return clipped.GetMin()[0] < clipped.GetMax()[0] && *first < *last;
++    };
++    std::vector<size_t> bandStarts(bandCount + 1, 0);
++    for (const ProjectedSplat& splat : projected) {
++        int first, last;
++        if (splat.visible && clippedRows(splat, &first, &last)) {
++            for (int band = first / bandHeight;
++                 band <= (last - 1) / bandHeight; ++band) {
++                ++bandStarts[band + 1];
++            }
++        }
++    }
++    for (int band = 0; band < bandCount; ++band) {
++        bandStarts[band + 1] += bandStarts[band];
++    }
++    std::vector<uint32_t> bandSplats(bandStarts.back());
++    {
++        std::vector<size_t> bandFill(bandStarts.begin(), bandStarts.end() - 1);
++        for (size_t sortedIndex = 0; sortedIndex < sortedCount; ++sortedIndex) {
++            int first, last;
++            const ProjectedSplat& splat = projected[sortedIndex];
++            if (splat.visible && clippedRows(splat, &first, &last)) {
++                for (int band = first / bandHeight;
++                     band <= (last - 1) / bandHeight; ++band) {
++                    bandSplats[bandFill[band]++] =
++                        static_cast<uint32_t>(sortedIndex);
++                }
++            }
++        }
++    }
++
++    // Pass 3: each band draws its splats back to front over its own rows.
++    // How many splats a band draws between two polls of the stop request.
++    constexpr size_t splatsPerStopCheck = 4096;
++    WorkParallelForN(bandCount, [&](size_t bandBegin, size_t bandEnd) {
++        for (size_t band = bandBegin; band < bandEnd; ++band) {
++            const int bandMinY = static_cast<int>(band) * bandHeight;
++            const int bandMaxY = std::min(h, bandMinY + bandHeight);
++            size_t splatsUntilStopCheck = splatsPerStopCheck;
++
++            for (size_t entry = bandStarts[band];
++                 entry < bandStarts[band + 1]; ++entry) {
++                if (--splatsUntilStopCheck == 0) {
++                    if (stopRequested()) {
++                        return;
+                     }
++                    splatsUntilStopCheck = splatsPerStopCheck;
+                 }
+ 
+-                if (colorRenderBuffer) {
+-                    colorRenderBuffer->OverColor(
+-                        imagePixelIndex, splat_color, alpha);
++                const ProjectedSplat& splat = projected[bandSplats[entry]];
++                const GfRect2i& splatROI = splat.splatROI;
++                const GfVec2f& bboxsize_cam = splat.bboxsize_cam;
++                const GfVec2f& bbox_cam_step_per_pixel =
++                    splat.bbox_cam_step_per_pixel;
++                const GfVec3f& conic = splat.conic;
++
++                // clip the splatROI to the image, then to the band
++                GfRect2i clippedSplatROI = splatROI.GetIntersection(imageROI);
++                const int minY = std::max(clippedSplatROI.GetMin()[1], bandMinY);
++                const int maxY = std::min(clippedSplatROI.GetMax()[1], bandMaxY);
++
++                for (int y = minY; y < maxY; ++y)
++                {
++                    for (int x = clippedSplatROI.GetMin()[0];
++                         x < clippedSplatROI.GetMax()[0]; ++x)
++                    {
++                        GfVec2i imagePixelIndex(x, y);
++                        GfVec2i splatPixelIndex =
++                            imagePixelIndex - splatROI.GetMin();
++
++                        // calculate the corresponding point in camera space.
++                        GfVec2f pixel_cam = GfVec2f(
++                            -bboxsize_cam[0] +
++                                splatPixelIndex[0] * bbox_cam_step_per_pixel[0],
++                            -bboxsize_cam[1] +
++                                splatPixelIndex[1] * bbox_cam_step_per_pixel[1]);
++
++                        // calculate the gaussian falloff in the space of the
++                        // splat. (note we defer the outer exp() call to after
++                        // the early exit)
++                        double power = -(conic[0] * pow(pixel_cam[0], 2) +
++                                         conic[2] * pow(pixel_cam[1], 2)) / 2.0 -
++                            (conic[1] * pixel_cam[0] * pixel_cam[1]);
++                        if (power > 0)
++                            continue;
++
++                        float alpha = splat.opacity * exp(power);
++                        if (alpha <= 0)
++                            continue;
++                        alpha = std::min(0.99f, alpha);
++
++                        if (alpha > 0.1) {
++                            if (primIDRenderBuffer) {
++                                primIDRenderBuffer->Write(
++                                    imagePixelIndex, 1, &splat.primID);
++                            }
++                            if (depthRenderBuffer) {
++                                depthRenderBuffer->Write(
++                                    imagePixelIndex, 1, &splat.depth);
++                            }
++                        }
++
++                        if (colorRenderBuffer) {
++                            colorRenderBuffer->OverColor(
++                                imagePixelIndex, splat.color, alpha);
++                        }
++                    }
+                 }
+             }
+         }
+-    }
++    }, /*grainSize=*/1);
+ 
+     return true;
+ }
+@@ -565,9 +718,11 @@ void GaussianSplatsRenderer::removeGaussianSplats(
+ bool GaussianSplatsRenderer::renderGaussianSplatScene(
+     HdParticleFieldRenderBuffer* colorRenderBuffer,
+     HdParticleFieldRenderBuffer* depthRenderBuffer,
+-    HdParticleFieldRenderBuffer* primIDRenderBuffer) const {
++    HdParticleFieldRenderBuffer* primIDRenderBuffer,
++    HdRenderThread* renderThread) const {
+     return pImpl->renderGaussianSplatScene(
+-        colorRenderBuffer, depthRenderBuffer, primIDRenderBuffer);
++        colorRenderBuffer, depthRenderBuffer, primIDRenderBuffer,
++        renderThread);
+ }
+ 
+ PXR_NAMESPACE_CLOSE_SCOPE
+diff --git a/extras/imaging/examples/hdParticleField/gsRenderer.h b/extras/imaging/examples/hdParticleField/gsRenderer.h
+index f64c955..cfba8d6 100644
+--- a/extras/imaging/examples/hdParticleField/gsRenderer.h
++++ b/extras/imaging/examples/hdParticleField/gsRenderer.h
+@@ -15,6 +15,7 @@
+ #include "pxr/base/gf/matrix4f.h"
+ 
+ #include "renderBuffer.h"
++#include "pxr/imaging/hd/renderThread.h"
+ 
+ #include <memory>
+ 
+@@ -44,10 +45,14 @@ class GaussianSplatsRenderer {
+     void addGaussianSplats(const std::string& splatName,
+                            GaussianSplats::Ptr newSplats);
+     void removeGaussianSplats(const std::string& splatName);
++    // renderThread, when given, is polled during the frame: a stop request
++    // (camera move, scene edit) ends the frame early instead of waiting for
++    // every splat to be drawn.
+     bool renderGaussianSplatScene(
+         HdParticleFieldRenderBuffer* colorRenderBuffer,
+         HdParticleFieldRenderBuffer* depthRenderBuffer,
+-        HdParticleFieldRenderBuffer* primIDRenderBuffer) const;
++        HdParticleFieldRenderBuffer* primIDRenderBuffer,
++        HdRenderThread* renderThread = nullptr) const;
+ 
+   private:
+     class Impl;
+diff --git a/extras/imaging/examples/hdParticleField/renderer.cpp b/extras/imaging/examples/hdParticleField/renderer.cpp
+index e285a60..9affb76 100644
+--- a/extras/imaging/examples/hdParticleField/renderer.cpp
++++ b/extras/imaging/examples/hdParticleField/renderer.cpp
+@@ -292,9 +292,10 @@ void HdParticleFieldRenderer::Render(HdRenderThread* renderThread) {
+         }
+ 
+         {
+-            HdParticleFieldRenderBuffer* colorRenderBuffer;
+-            HdParticleFieldRenderBuffer* depthRenderBuffer;
+-            HdParticleFieldRenderBuffer* primIDRenderBuffer;
++            // Null unless an unconverged AOV of that kind is bound below.
++            HdParticleFieldRenderBuffer* colorRenderBuffer = nullptr;
++            HdParticleFieldRenderBuffer* depthRenderBuffer = nullptr;
++            HdParticleFieldRenderBuffer* primIDRenderBuffer = nullptr;
+ 
+             // Write AOVs to attachments that aren't converged.
+             for (size_t i = 0; i < _aovBindings.size(); ++i) {
+@@ -324,7 +325,8 @@ void HdParticleFieldRenderer::Render(HdRenderThread* renderThread) {
+             }
+ 
+             if (!_gsRenderer.renderGaussianSplatScene(
+-                    colorRenderBuffer, depthRenderBuffer, primIDRenderBuffer)) {
++                    colorRenderBuffer, depthRenderBuffer, primIDRenderBuffer,
++                    renderThread)) {
+                 printf("error occurred while rendering\n");
+             }
+         }
