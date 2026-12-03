@@ -1,17 +1,29 @@
-hdParticleField: faster Gaussian splat drawing
+hdParticleField: faster Gaussian splat drawing, linear color output
 
 The sample render delegate draws every splat on one core, re-sorts all of
 them with a matrix transform in each comparison, and cannot stop a frame
-when the camera moves, so navigation waits for every full frame.
+when the camera moves, so navigation waits for every full frame. It also
+writes the sRGB colors of the splats to an 8 bit color AOV that Hydra
+treats as linear, so viewers that encode it to sRGB (usdview default)
+apply the gamma twice: bright scenes look washed out, dark scenes band.
 
+Speed:
 - Stop a frame early: the render thread is polled every 4096 splats.
 - Sort once per view: depth computed once per splat in parallel, splats
   behind the camera or fully transparent left out, WorkParallelSort with
   ties ordered by splat index (same view, same image).
 - Draw in parallel: splats projected in parallel, then the image is drawn
   in bands of 16 rows, one band per task, each band visiting its splats in
-  the sorted order. Every pixel gets the same splats in the same order with
-  the same arithmetic, so the image is identical to the single threaded one.
+  the sorted order, so the image does not depend on the thread count.
+
+Color:
+- 3DGS colors are display referred (trained on sRGB images, blended in
+  that space). Each band blends its splats into a float RGBA copy of its
+  rows, in sRGB space, starting from the background already in the color
+  buffer, then writes the complete band back in linear space. A band
+  stopped by a camera move is not written, so no half converted band shows.
+- The default color AOV is Float32Vec4, to keep the dark tones precise.
+- HdParticleFieldRenderBuffer::ReadColor reads a pixel whatever its format.
 - Null-initialize the AOV buffer pointers of the render loop.
 
 Applies to OpenUSD v26.11.1 (extras/imaging/examples/hdParticleField).
@@ -29,10 +41,10 @@ index 0a745bf..e7d52e9 100644
      PUBLIC_CLASSES
          debugCodes
 diff --git a/extras/imaging/examples/hdParticleField/gsRenderer.cpp b/extras/imaging/examples/hdParticleField/gsRenderer.cpp
-index f68b1e8..f3d8cb8 100644
+index f68b1e8..b079d85 100644
 --- a/extras/imaging/examples/hdParticleField/gsRenderer.cpp
 +++ b/extras/imaging/examples/hdParticleField/gsRenderer.cpp
-@@ -14,8 +14,12 @@
+@@ -14,8 +14,13 @@
  #include "pxr/base/gf/matrix3f.h"
  #include "pxr/base/gf/vec2f.h"
  #include "pxr/base/gf/vec4f.h"
@@ -40,12 +52,29 @@ index f68b1e8..f3d8cb8 100644
 +#include "pxr/base/work/sort.h"
  
  #include <algorithm>
++#include <cmath>
 +#include <cstdint>
 +#include <limits>
  #include <memory>
  #include <vector>
  #include <mutex>
-@@ -44,12 +48,6 @@ GfVec3f clamp01(GfVec3f v) {
+@@ -39,17 +44,22 @@ constexpr float SH_C3_5 = 1.445305721320277;
+ constexpr float SH_C3_6 = -0.5900435899266435;
+ 
+ float clamp01(float v) { return std::min(1.0f, std::max(0.0f, v)); }
++
++// 3DGS colors are display referred: trained on sRGB images and blended in
++// that space. Hydra treats the color AOV as linear and viewers encode it to
++// sRGB, so the blended result is converted to linear once per pixel.
++float srgbToLinear(float v) {
++    return v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);
++}
++float linearToSrgb(float v) {
++    return v <= 0.0031308f ? v * 12.92f
++                           : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f;
++}
+ GfVec3f clamp01(GfVec3f v) {
+     return {clamp01(v[0]), clamp01(v[1]), clamp01(v[2])};
  }
  
  struct Splat {
@@ -58,7 +87,7 @@ index f68b1e8..f3d8cb8 100644
      GfVec3f getColor(const GfVec3f& camDir) const {
          unsigned int sh_size = sh_weights.size();
  
-@@ -144,29 +142,79 @@ class GaussianSplatsRenderer::Impl {
+@@ -144,29 +154,79 @@ class GaussianSplatsRenderer::Impl {
          _worldToViewMtx     = m;
          _needsIndicesSorted = true;
      }
@@ -151,7 +180,7 @@ index f68b1e8..f3d8cb8 100644
          _needsIndicesSorted = false;
      }
  
-@@ -179,9 +227,14 @@ class GaussianSplatsRenderer::Impl {
+@@ -179,9 +239,14 @@ class GaussianSplatsRenderer::Impl {
      std::vector<std::string> _splatNames;
      std::vector<int> _splatPrimIDs;
  
@@ -169,7 +198,7 @@ index f68b1e8..f3d8cb8 100644
      mutable bool _needsIndicesSorted{true};
  
      GfMatrix4f _worldToViewMtx;
-@@ -308,15 +361,7 @@ void GaussianSplatsRenderer::Impl::addGaussianSplats(
+@@ -308,15 +373,7 @@ void GaussianSplatsRenderer::Impl::addGaussianSplats(
          _splatNames.emplace_back(splatName);
          _splatPrimIDs.emplace_back(newSplats->primID);
  
@@ -186,7 +215,7 @@ index f68b1e8..f3d8cb8 100644
          _needsIndicesSorted = true;
      }
  }
-@@ -333,15 +378,6 @@ void GaussianSplatsRenderer::Impl::removeGaussianSplats(
+@@ -333,15 +390,6 @@ void GaussianSplatsRenderer::Impl::removeGaussianSplats(
  
      size_t offset   = nameIt - _splatNames.begin();
  
@@ -202,7 +231,7 @@ index f68b1e8..f3d8cb8 100644
      auto splatIt       = _splats.begin() + offset;
      auto splatPrimIDIt = _splatPrimIDs.begin() + offset;
  
-@@ -351,13 +387,15 @@ void GaussianSplatsRenderer::Impl::removeGaussianSplats(
+@@ -351,13 +399,15 @@ void GaussianSplatsRenderer::Impl::removeGaussianSplats(
      splatIt->clear();
      *splatPrimIDIt      = -1;
  
@@ -220,7 +249,7 @@ index f68b1e8..f3d8cb8 100644
  {
      if (_needsIndicesSorted) {
          updateSortedIndices();
-@@ -399,142 +437,257 @@ bool GaussianSplatsRenderer::Impl::renderGaussianSplatScene(
+@@ -399,142 +449,297 @@ bool GaussianSplatsRenderer::Impl::renderGaussianSplatScene(
             _worldToViewMtx[0][1], _worldToViewMtx[1][1], _worldToViewMtx[2][1],
             _worldToViewMtx[0][2], _worldToViewMtx[1][2], _worldToViewMtx[2][2]);
  
@@ -233,7 +262,8 @@ index f68b1e8..f3d8cb8 100644
 +    // 2. split the image in horizontal bands and draw each band on its own
 +    //    thread, visiting its splats in the sorted back to front order.
 +    // Every pixel receives the same splats in the same order with the same
-+    // arithmetic as a single threaded loop, so the image is identical.
++    // arithmetic as a single threaded loop, so the image does not depend on
++    // the number of threads.
 +
 +    // A stopped frame is not an error: the render thread restarts it with
 +    // the new camera or scene.
@@ -290,42 +320,23 @@ index f68b1e8..f3d8cb8 100644
 +            if (ndcPos[3] < 0) {
 +                continue;
 +            }
-+
-+            GfVec2f pos_ndc_2d =
-+                GfVec2f(ndcPos[0] / ndcPos[3], ndcPos[1] / ndcPos[3]);
-+
-+            float txtz     = cameraPos[0] / cameraPos[2];
-+            float tytz     = cameraPos[1] / cameraPos[2];
-+
-+            float tx       = std::min(limx, std::max(-limx, txtz)) * cameraPos[2];
-+            float ty       = std::min(limy, std::max(-limy, tytz)) * cameraPos[2];
-+            float tz       = cameraPos[2];
-+
-+            GfMatrix3f J(
-+                    focal / tz, 0.0, -(focal * tx) / (tz * tz),
-+                    0.0, focal / tz, -(focal * ty) / (tz * tz),
-+                    0.0, 0.0, 0.0);
-+            GfMatrix3f T     = J * W;
-+            GfMatrix3f cov   = T * splat.cov3D * T.GetTranspose();
-+
-+            GfMatrix2f cov2d =
-+                GfMatrix2f(cov[0][0], cov[0][1], cov[1][0], cov[1][1]);
  
 -        GfVec2f pos_ndc_2d =
 -            GfVec2f(ndcPos[0] / ndcPos[3], ndcPos[1] / ndcPos[3]);
-+            double det   = cov2d.GetDeterminant();
-+            if (det == 0.0)
-+                continue;
++            GfVec2f pos_ndc_2d =
++                GfVec2f(ndcPos[0] / ndcPos[3], ndcPos[1] / ndcPos[3]);
  
 -        float txtz     = cameraPos[0] / cameraPos[2];
 -        float tytz     = cameraPos[1] / cameraPos[2];
-+            GfVec2f bboxsize_cam(3.0f * std::sqrt(cov2d[0][0]),
-+                                 3.0f * std::sqrt(cov2d[1][1]));
++            float txtz     = cameraPos[0] / cameraPos[2];
++            float tytz     = cameraPos[1] / cameraPos[2];
  
 -        float tx       = std::min(limx, std::max(-limx, txtz)) * cameraPos[2];
 -        float ty       = std::min(limy, std::max(-limy, tytz)) * cameraPos[2];
 -        float tz       = cameraPos[2];
-+            GfVec2f bboxsize_ndc = GfCompDiv(bboxsize_cam, wh) * 2.0f;
++            float tx       = std::min(limx, std::max(-limx, txtz)) * cameraPos[2];
++            float ty       = std::min(limy, std::max(-limy, tytz)) * cameraPos[2];
++            float tz       = cameraPos[2];
  
 -        GfMatrix3f J(
 -                focal / tz, 0.0, -(focal * tx) / (tz * tz),
@@ -333,26 +344,57 @@ index f68b1e8..f3d8cb8 100644
 -                0.0, 0.0, 0.0);
 -        GfMatrix3f T     = J * W;
 -        GfMatrix3f cov   = T * splat.cov3D * T.GetTranspose();
-+            GfVec2f bbox_ndc_min    = -bboxsize_ndc + pos_ndc_2d;
-+            GfVec2f bbox_ndc_max    =  bboxsize_ndc + pos_ndc_2d;
++            GfMatrix3f J(
++                    focal / tz, 0.0, -(focal * tx) / (tz * tz),
++                    0.0, focal / tz, -(focal * ty) / (tz * tz),
++                    0.0, 0.0, 0.0);
++            GfMatrix3f T     = J * W;
++            GfMatrix3f cov   = T * splat.cov3D * T.GetTranspose();
  
 -        GfMatrix2f cov2d =
 -            GfMatrix2f(cov[0][0], cov[0][1], cov[1][0], cov[1][1]);
-+            GfVec2f bbox_screen_min = GfCompMult(bbox_ndc_min + oneVec, half_wh);
-+            GfVec2f bbox_screen_max = GfCompMult(bbox_ndc_max + oneVec, half_wh);
++            GfMatrix2f cov2d =
++                GfMatrix2f(cov[0][0], cov[0][1], cov[1][0], cov[1][1]);
  
 -        double det   = cov2d.GetDeterminant();
 -        if (det == 0.0)
 -            continue;
-+            int x1 = static_cast<int>(floor(bbox_screen_min[0]));
-+            int y1 = static_cast<int>(floor(bbox_screen_min[1]));
++            double det   = cov2d.GetDeterminant();
++            if (det == 0.0)
++                continue;
  
 -        GfVec2f bboxsize_cam(3.0f * std::sqrt(cov2d[0][0]),
 -                             3.0f * std::sqrt(cov2d[1][1]));
++            GfVec2f bboxsize_cam(3.0f * std::sqrt(cov2d[0][0]),
++                                 3.0f * std::sqrt(cov2d[1][1]));
+ 
+-        GfVec2f bboxsize_ndc = GfCompDiv(bboxsize_cam, wh) * 2.0f;
++            GfVec2f bboxsize_ndc = GfCompDiv(bboxsize_cam, wh) * 2.0f;
+ 
+-        GfVec2f bbox_ndc_min    = -bboxsize_ndc + pos_ndc_2d;
+-        GfVec2f bbox_ndc_max    =  bboxsize_ndc + pos_ndc_2d;
++            GfVec2f bbox_ndc_min    = -bboxsize_ndc + pos_ndc_2d;
++            GfVec2f bbox_ndc_max    =  bboxsize_ndc + pos_ndc_2d;
+ 
+-        GfVec2f bbox_screen_min = GfCompMult(bbox_ndc_min + oneVec, half_wh);
+-        GfVec2f bbox_screen_max = GfCompMult(bbox_ndc_max + oneVec, half_wh);
++            GfVec2f bbox_screen_min = GfCompMult(bbox_ndc_min + oneVec, half_wh);
++            GfVec2f bbox_screen_max = GfCompMult(bbox_ndc_max + oneVec, half_wh);
+ 
+-        int x1 = static_cast<int>(floor(bbox_screen_min[0]));
+-        int y1 = static_cast<int>(floor(bbox_screen_min[1]));
++            int x1 = static_cast<int>(floor(bbox_screen_min[0]));
++            int y1 = static_cast<int>(floor(bbox_screen_min[1]));
+ 
+-        int x2 = static_cast<int>(ceil(bbox_screen_max[0]));
+-        int y2 = static_cast<int>(ceil(bbox_screen_max[1]));
 +            int x2 = static_cast<int>(ceil(bbox_screen_max[0]));
 +            int y2 = static_cast<int>(ceil(bbox_screen_max[1]));
  
--        GfVec2f bboxsize_ndc = GfCompDiv(bboxsize_cam, wh) * 2.0f;
+-        if (x1 > w || x2 < 0 || y1 > h || y2 < 0) {
+-            // if the entire splat bound is outside the image then we can skip
+-            // the whole splat
+-            continue;
 +            if (x1 > w || x2 < 0 || y1 > h || y2 < 0) {
 +                // if the entire splat bound is outside the image then we can
 +                // skip the whole splat
@@ -360,38 +402,26 @@ index f68b1e8..f3d8cb8 100644
 +            }
 +
 +            GfVec2i splatPixelSize = GfVec2i(x2 - x1, y2 - y1);
- 
--        GfVec2f bbox_ndc_min    = -bboxsize_ndc + pos_ndc_2d;
--        GfVec2f bbox_ndc_max    =  bboxsize_ndc + pos_ndc_2d;
++
 +            // calculate the conic for the gaussian falloff.
 +            double det_inv = 1.0 / det;
 +            out.conic = GfVec3f(cov2d[1][1] * det_inv,
 +                                -cov2d[0][1] * det_inv,
 +                                cov2d[0][0] * det_inv);
- 
--        GfVec2f bbox_screen_min = GfCompMult(bbox_ndc_min + oneVec, half_wh);
--        GfVec2f bbox_screen_max = GfCompMult(bbox_ndc_max + oneVec, half_wh);
++
 +            GfVec3f camera_dir = splat.position - cam_loc;
 +            GfNormalize(&camera_dir);
- 
--        int x1 = static_cast<int>(floor(bbox_screen_min[0]));
--        int y1 = static_cast<int>(floor(bbox_screen_min[1]));
++
 +            out.color   = splat.getColor(camera_dir);
 +            out.opacity = splat.opacity;
 +            out.depth   = ndcPos[2];
 +            out.primID  = _splatPrimIDs[splat_index.set];
- 
--        int x2 = static_cast<int>(ceil(bbox_screen_max[0]));
--        int y2 = static_cast<int>(ceil(bbox_screen_max[1]));
++
 +            // step in camera space of the splat for each pixel.
 +            out.bboxsize_cam = bboxsize_cam;
 +            out.bbox_cam_step_per_pixel =
 +                GfCompDiv(bboxsize_cam * 2.0f, splatPixelSize);
- 
--        if (x1 > w || x2 < 0 || y1 > h || y2 < 0) {
--            // if the entire splat bound is outside the image then we can skip
--            // the whole splat
--            continue;
++
 +            out.splatROI = GfRect2i({x1, y1}, {x2, y2});
 +            out.visible  = true;
          }
@@ -457,10 +487,6 @@ index f68b1e8..f3d8cb8 100644
 -                    if (primIDRenderBuffer) {
 -                        primIDRenderBuffer->Write(
 -                            imagePixelIndex, 1, &splat_primID);
--                    }
--                    if (depthRenderBuffer) {
--                        depthRenderBuffer->Write(
--                            imagePixelIndex, 1, &splat_depth);
 +    // Pass 2: list, for each band of rows, the splats that cover it, in
 +    // sorted order (a count, then a fill of one flat array).
 +    constexpr int bandHeight = 16;
@@ -504,14 +530,37 @@ index f68b1e8..f3d8cb8 100644
 +        }
 +    }
 +
-+    // Pass 3: each band draws its splats back to front over its own rows.
++    // Pass 3: each band draws its splats back to front over its own rows,
++    // into a float RGBA copy of the band in sRGB space (the background
++    // already in the color buffer, encoded to sRGB). Once every splat of the
++    // band is drawn, the band is written back to the color buffer in linear
++    // space; a stopped band is not written, so no half converted band shows.
 +    // How many splats a band draws between two polls of the stop request.
 +    constexpr size_t splatsPerStopCheck = 4096;
 +    WorkParallelForN(bandCount, [&](size_t bandBegin, size_t bandEnd) {
++        std::vector<float> bandColors;
 +        for (size_t band = bandBegin; band < bandEnd; ++band) {
 +            const int bandMinY = static_cast<int>(band) * bandHeight;
 +            const int bandMaxY = std::min(h, bandMinY + bandHeight);
 +            size_t splatsUntilStopCheck = splatsPerStopCheck;
++
++            if (colorRenderBuffer) {
++                bandColors.resize(size_t(w) * (bandMaxY - bandMinY) * 4);
++                float* pixel = bandColors.data();
++                for (int y = bandMinY; y < bandMaxY; ++y) {
++                    for (int x = 0; x < w; ++x, pixel += 4) {
++                        const GfVec4f background =
++                            colorRenderBuffer->ReadColor(GfVec2i(x, y));
++                        pixel[0] = linearToSrgb(background[0]);
++                        pixel[1] = linearToSrgb(background[1]);
++                        pixel[2] = linearToSrgb(background[2]);
++                        pixel[3] = background[3];
+                     }
+-                    if (depthRenderBuffer) {
+-                        depthRenderBuffer->Write(
+-                            imagePixelIndex, 1, &splat_depth);
++                }
++            }
 +
 +            for (size_t entry = bandStarts[band];
 +                 entry < bandStarts[band + 1]; ++entry) {
@@ -579,9 +628,28 @@ index f68b1e8..f3d8cb8 100644
 +                        }
 +
 +                        if (colorRenderBuffer) {
-+                            colorRenderBuffer->OverColor(
-+                                imagePixelIndex, splat.color, alpha);
++                            // "over" in float: no 8 bit rounding per splat.
++                            float* pixel = &bandColors[
++                                (size_t(y - bandMinY) * w + x) * 4];
++                            const float invAlpha = 1.0f - alpha;
++                            pixel[0] = splat.color[0] * alpha + pixel[0] * invAlpha;
++                            pixel[1] = splat.color[1] * alpha + pixel[1] * invAlpha;
++                            pixel[2] = splat.color[2] * alpha + pixel[2] * invAlpha;
++                            pixel[3] = alpha + pixel[3] * invAlpha;
 +                        }
++                    }
++                }
++            }
++
++            // The band is complete: write it back in linear space.
++            if (colorRenderBuffer) {
++                const float* pixel = bandColors.data();
++                for (int y = bandMinY; y < bandMaxY; ++y) {
++                    for (int x = 0; x < w; ++x, pixel += 4) {
++                        const float linear[4] = {
++                            srgbToLinear(pixel[0]), srgbToLinear(pixel[1]),
++                            srgbToLinear(pixel[2]), pixel[3]};
++                        colorRenderBuffer->Write(GfVec2i(x, y), 4, linear);
 +                    }
                  }
              }
@@ -591,7 +659,7 @@ index f68b1e8..f3d8cb8 100644
  
      return true;
  }
-@@ -565,9 +718,11 @@ void GaussianSplatsRenderer::removeGaussianSplats(
+@@ -565,9 +770,11 @@ void GaussianSplatsRenderer::removeGaussianSplats(
  bool GaussianSplatsRenderer::renderGaussianSplatScene(
      HdParticleFieldRenderBuffer* colorRenderBuffer,
      HdParticleFieldRenderBuffer* depthRenderBuffer,
@@ -606,7 +674,7 @@ index f68b1e8..f3d8cb8 100644
  
  PXR_NAMESPACE_CLOSE_SCOPE
 diff --git a/extras/imaging/examples/hdParticleField/gsRenderer.h b/extras/imaging/examples/hdParticleField/gsRenderer.h
-index f64c955..cfba8d6 100644
+index f64c955..e1199ee 100644
 --- a/extras/imaging/examples/hdParticleField/gsRenderer.h
 +++ b/extras/imaging/examples/hdParticleField/gsRenderer.h
 @@ -15,6 +15,7 @@
@@ -633,8 +701,97 @@ index f64c955..cfba8d6 100644
  
    private:
      class Impl;
+diff --git a/extras/imaging/examples/hdParticleField/renderBuffer.cpp b/extras/imaging/examples/hdParticleField/renderBuffer.cpp
+index 435f43e..85061f4 100644
+--- a/extras/imaging/examples/hdParticleField/renderBuffer.cpp
++++ b/extras/imaging/examples/hdParticleField/renderBuffer.cpp
+@@ -140,6 +140,32 @@ void HdParticleFieldRenderBuffer::OverColor(
+     _WriteOutput(_format, dst, 4, p);
+ }
+ 
++GfVec4f HdParticleFieldRenderBuffer::ReadColor(const GfVec2i& pixel) const
++{
++    size_t idx        = pixel[1] * _width + pixel[0];
++    size_t formatSize = HdDataSizeOfFormat(_format);
++    const uint8_t* src = &_buffer[idx * formatSize];
++
++    HdFormat componentFormat = HdGetComponentFormat(_format);
++    size_t componentCount    = std::min<size_t>(4, HdGetComponentCount(_format));
++
++    GfVec4f color(0.0f, 0.0f, 0.0f, 1.0f);
++    for (size_t c = 0; c < componentCount; ++c) {
++        if (componentFormat == HdFormatFloat32) {
++            color[c] = ((const float*)src)[c];
++        } else if (componentFormat == HdFormatFloat16) {
++            GfHalf half;
++            half.setBits(((const uint16_t*)src)[c]);
++            color[c] = half;
++        } else if (componentFormat == HdFormatUNorm8) {
++            color[c] = src[c] / 255.0f;
++        } else if (componentFormat == HdFormatSNorm8) {
++            color[c] = ((const int8_t*)src)[c] / 127.0f;
++        }
++    }
++    return color;
++}
++
+ void HdParticleFieldRenderBuffer::Clear(
+     size_t numComponents, float const* value)
+ {
+diff --git a/extras/imaging/examples/hdParticleField/renderBuffer.h b/extras/imaging/examples/hdParticleField/renderBuffer.h
+index 5319cf2..3510d81 100644
+--- a/extras/imaging/examples/hdParticleField/renderBuffer.h
++++ b/extras/imaging/examples/hdParticleField/renderBuffer.h
+@@ -12,6 +12,7 @@
+ #include "pxr/base/gf/vec3i.h"
+ #include "pxr/base/gf/vec2i.h"
+ #include "pxr/base/gf/vec3f.h"
++#include "pxr/base/gf/vec4f.h"
+ #include "pxr/imaging/hd/renderBuffer.h"
+ 
+ #include "debugCodes.h"
+@@ -125,6 +126,10 @@ class HdParticleFieldRenderBuffer : public HdRenderBuffer {
+     /// Write a vec3f and alpha, overing on top the prior color.
+     void OverColor(const GfVec2i& pixel, GfVec3f color, float alpha);
+ 
++    /// Read the color of a pixel as RGBA floats, whatever the buffer
++    /// format (8 bit, half or float; alpha 1 for 3 component formats).
++    GfVec4f ReadColor(const GfVec2i& pixel) const;
++
+     /// Clear the renderbuffer with a float, vec2f, vec3f, or vec4f.
+     /// This should only be called on a mapped buffer. Extra components will
+     /// be silently discarded; if not enough are provided for the buffer, the
+diff --git a/extras/imaging/examples/hdParticleField/renderDelegate.cpp b/extras/imaging/examples/hdParticleField/renderDelegate.cpp
+index a80a960..6ada011 100644
+--- a/extras/imaging/examples/hdParticleField/renderDelegate.cpp
++++ b/extras/imaging/examples/hdParticleField/renderDelegate.cpp
+@@ -210,8 +210,10 @@ HdAovDescriptor HdParticleFieldRenderDelegate::GetDefaultAovDescriptor(
+     const TfToken& aovName) const
+ {
+     if (aovName == HdAovTokens->color) {
++        // Float, so that the linear colors keep their precision in the
++        // dark tones once the viewer encodes them to sRGB.
+         return HdAovDescriptor(
+-            HdFormatUNorm8Vec4, true, VtValue(GfVec4f(0.0f)));
++            HdFormatFloat32Vec4, true, VtValue(GfVec4f(0.0f)));
+     } else if (aovName == HdAovTokens->depth) {
+         return HdAovDescriptor(HdFormatFloat32, false, VtValue(1.0f));
+     } else if (aovName == HdAovTokens->primId ||
+diff --git a/extras/imaging/examples/hdParticleField/renderPass.cpp b/extras/imaging/examples/hdParticleField/renderPass.cpp
+index bf91368..d94cb86 100644
+--- a/extras/imaging/examples/hdParticleField/renderPass.cpp
++++ b/extras/imaging/examples/hdParticleField/renderPass.cpp
+@@ -122,7 +122,7 @@ void HdParticleFieldRenderPass::_Execute(
+             const GfVec3i dimensions(
+                 _dataWindow.GetWidth(), _dataWindow.GetHeight(), 1);
+ 
+-            _colorBuffer.Allocate(dimensions, HdFormatUNorm8Vec4,
++            _colorBuffer.Allocate(dimensions, HdFormatFloat32Vec4,
+                                   /*multiSampled=*/true);
+ 
+             _depthBuffer.Allocate(dimensions, HdFormatFloat32,
 diff --git a/extras/imaging/examples/hdParticleField/renderer.cpp b/extras/imaging/examples/hdParticleField/renderer.cpp
-index e285a60..9affb76 100644
+index e285a60..8235895 100644
 --- a/extras/imaging/examples/hdParticleField/renderer.cpp
 +++ b/extras/imaging/examples/hdParticleField/renderer.cpp
 @@ -292,9 +292,10 @@ void HdParticleFieldRenderer::Render(HdRenderThread* renderThread) {

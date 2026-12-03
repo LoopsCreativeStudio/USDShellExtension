@@ -18,6 +18,7 @@
 # Usage (any Python 3, the SDK Python runs the children):
 #   python tools/bench_splat.py --label baseline scene.ply other.spz
 #   python tools/bench_splat.py --label b1 --reference baseline --skip-convert ...
+#   (add --color-correction sRGB to record the image as usdview shows it)
 
 import argparse
 import glob
@@ -114,6 +115,8 @@ def main():
     parser.add_argument('--sdk', default=DEFAULT_SDK)
     parser.add_argument('--out', default=DEFAULT_OUT)
     parser.add_argument('--skip-convert', action='store_true', help='reuse the USD files of a previous run')
+    parser.add_argument('--color-correction', default='disabled', choices=['disabled', 'sRGB'],
+                        help='color correction of the recorded image (sRGB: as usdview shows it, needs the GPU)')
     arguments = parser.parse_args()
 
     usd_dir = os.path.join(arguments.out, 'usd')
@@ -132,7 +135,7 @@ def main():
             print("  %.1f s" % (time.perf_counter() - started), flush=True)
         print("Measuring %s..." % name, flush=True)
         image_path = os.path.join(image_dir, name + '.png')
-        measure = run_child(arguments.sdk, '--child-measure', usd_path, image_path)
+        measure = run_child(arguments.sdk, '--child-measure', usd_path, image_path, arguments.color_correction)
         if arguments.reference:
             measure['image_difference'] = compare_images(
                 arguments.sdk, image_path, os.path.join(arguments.out, arguments.reference, name + '.png'))
@@ -232,7 +235,7 @@ def orbit_camera(center, radius, angle_degrees):
     return camera
 
 
-def child_measure(usd_path, image_path):
+def child_measure(usd_path, image_path, color_correction='disabled'):
     """Timings of one scene; records the image of orbit position 0"""
     from pxr import Gf, Usd, UsdAppUtils, UsdGeom, UsdImagingGL
     keep_alive = setup_offscreen_gl()  # noqa: F841 (the context must outlive the engine)
@@ -290,8 +293,11 @@ def child_measure(usd_path, image_path):
     stage.SetEditTarget(stage.GetSessionLayer())
     usd_camera = UsdGeom.Camera.Define(stage, '/BenchCamera')
     usd_camera.SetFromCamera(orbit_camera(center, radius, 0))
-    recorder = UsdAppUtils.FrameRecorder('HdParticleFieldRendererPlugin', False)
+    # Color correction runs on the GPU only.
+    use_gpu = color_correction != 'disabled'
+    recorder = UsdAppUtils.FrameRecorder('HdParticleFieldRendererPlugin', use_gpu)
     recorder.SetImageWidth(WIDTH)
+    recorder.SetColorCorrectionMode(color_correction)
     recorder.SetIncludedPurposes([UsdGeom.Tokens.default_, UsdGeom.Tokens.proxy])
     if not recorder.Record(stage, usd_camera, Usd.TimeCode.EarliestTime(), image_path):
         raise RuntimeError("FrameRecorder failed for %s" % image_path)
