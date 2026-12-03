@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.13.0](https://github.com/LoopsCreativeStudio/USDShellExtension/compare/v1.12.0...v1.13.0) (2026-12-03)
+
+
+### Features
+
+* **gsplat:** open gaussian splat files with hdparticlefield automatically ([af78e72](https://github.com/LoopsCreativeStudio/USDShellExtension/commit/af78e7200620751c64d9fba82498afe26ac669d9))
+* **gsplat:** open gaussian splat files with hdparticlefield automatically ([1baeb85](https://github.com/LoopsCreativeStudio/USDShellExtension/commit/1baeb85f190de855d654263c269cfc5432354ad5))
+
+
+### Bug Fixes
+
+* **gsplat:** keep splat navigation smooth and free of gray bands ([79c349e](https://github.com/LoopsCreativeStudio/USDShellExtension/commit/79c349eb71eee5ffb41feb0346312a0c3a893186))
+* **gsplat:** show gaussian splats with their true colors in hdparticlefield ([b09c68e](https://github.com/LoopsCreativeStudio/USDShellExtension/commit/b09c68e28c28b99dc630a5d7eb72f58ac2615a48))
+
 ## [1.12.0](https://github.com/LoopsCreativeStudio/USDShellExtension/compare/v1.11.0...v1.12.0) (2026-11-29)
 
 
