@@ -6,6 +6,8 @@ when the camera moves, so navigation waits for every full frame. It also
 writes the sRGB colors of the splats to an 8 bit color AOV that Hydra
 treats as linear, so viewers that encode it to sRGB (usdview default)
 apply the gamma twice: bright scenes look washed out, dark scenes band.
+Each frame starts by clearing the AOVs that the viewer shows, so a frame
+stopped by a camera move leaves gray bands on screen.
 
 Speed:
 - Stop a frame early: the render thread is polled every 4096 splats.
@@ -15,15 +17,25 @@ Speed:
 - Draw in parallel: splats projected in parallel, then the image is drawn
   in bands of 16 rows, one band per task, each band visiting its splats in
   the sorted order, so the image does not depend on the thread count.
+- Build the per band splat lists in parallel, by chunks of sorted splats
+  (same lists as a single threaded loop).
+
+Display:
+- The frame is drawn off screen, starting from the AOV clear values, and
+  copied to the color, depth and prim id AOVs only once complete. The AOVs
+  are no longer cleared before each frame: a stopped frame leaves the
+  previous image on screen instead of gray bands.
+- When a full frame takes more than 0.1 s, each new view is first drawn
+  at 1/2 resolution (1/4 above 0.4 s), shown enlarged, then replaced by
+  the full resolution frame if the view does not change. The preview
+  leaves out the splats that fit in one of its pixels. The full
+  resolution image is unchanged.
 
 Color:
 - 3DGS colors are display referred (trained on sRGB images, blended in
-  that space). Each band blends its splats into a float RGBA copy of its
-  rows, in sRGB space, starting from the background already in the color
-  buffer, then writes the complete band back in linear space. A band
-  stopped by a camera move is not written, so no half converted band shows.
+  that space). The off screen frame blends the splats in float RGBA, in
+  sRGB space, and is written to the color AOV in linear space.
 - The default color AOV is Float32Vec4, to keep the dark tones precise.
-- HdParticleFieldRenderBuffer::ReadColor reads a pixel whatever its format.
 - Null-initialize the AOV buffer pointers of the render loop.
 
 Applies to OpenUSD v26.11.1 (extras/imaging/examples/hdParticleField).
@@ -41,10 +53,10 @@ index 0a745bf..e7d52e9 100644
      PUBLIC_CLASSES
          debugCodes
 diff --git a/extras/imaging/examples/hdParticleField/gsRenderer.cpp b/extras/imaging/examples/hdParticleField/gsRenderer.cpp
-index f68b1e8..b079d85 100644
+index f68b1e8..f7113e4 100644
 --- a/extras/imaging/examples/hdParticleField/gsRenderer.cpp
 +++ b/extras/imaging/examples/hdParticleField/gsRenderer.cpp
-@@ -14,8 +14,13 @@
+@@ -14,8 +14,14 @@
  #include "pxr/base/gf/matrix3f.h"
  #include "pxr/base/gf/vec2f.h"
  #include "pxr/base/gf/vec4f.h"
@@ -52,13 +64,14 @@ index f68b1e8..b079d85 100644
 +#include "pxr/base/work/sort.h"
  
  #include <algorithm>
++#include <chrono>
 +#include <cmath>
 +#include <cstdint>
 +#include <limits>
  #include <memory>
  #include <vector>
  #include <mutex>
-@@ -39,17 +44,22 @@ constexpr float SH_C3_5 = 1.445305721320277;
+@@ -39,17 +45,22 @@ constexpr float SH_C3_5 = 1.445305721320277;
  constexpr float SH_C3_6 = -0.5900435899266435;
  
  float clamp01(float v) { return std::min(1.0f, std::max(0.0f, v)); }
@@ -87,7 +100,7 @@ index f68b1e8..b079d85 100644
      GfVec3f getColor(const GfVec3f& camDir) const {
          unsigned int sh_size = sh_weights.size();
  
-@@ -144,29 +154,79 @@ class GaussianSplatsRenderer::Impl {
+@@ -144,29 +155,90 @@ class GaussianSplatsRenderer::Impl {
          _worldToViewMtx     = m;
          _needsIndicesSorted = true;
      }
@@ -106,9 +119,20 @@ index f68b1e8..b079d85 100644
          HdParticleFieldRenderBuffer* depthRenderBuffer,
 -        HdParticleFieldRenderBuffer* primIDRenderBuffer) const;
 +        HdParticleFieldRenderBuffer* primIDRenderBuffer,
++        const GaussianSplatsClearValues& clearValues,
 +        HdRenderThread* renderThread) const;
  
    private:
++    // Draw the frame at 1/scale of the buffer resolution, off screen, then
++    // copy it enlarged to the buffers; nothing is copied if it is stopped.
++    void drawFrame(
++        HdParticleFieldRenderBuffer* colorRenderBuffer,
++        HdParticleFieldRenderBuffer* depthRenderBuffer,
++        HdParticleFieldRenderBuffer* primIDRenderBuffer,
++        const GaussianSplatsClearValues& clearValues,
++        HdRenderThread* renderThread,
++        int scale) const;
++
 +    // Rebuild the list of splats to draw, ordered from back to front.
 +    //
 +    // The depth of each splat is computed once (in parallel) instead of in
@@ -180,7 +204,7 @@ index f68b1e8..b079d85 100644
          _needsIndicesSorted = false;
      }
  
-@@ -179,9 +239,14 @@ class GaussianSplatsRenderer::Impl {
+@@ -179,11 +251,26 @@ class GaussianSplatsRenderer::Impl {
      std::vector<std::string> _splatNames;
      std::vector<int> _splatPrimIDs;
  
@@ -197,8 +221,20 @@ index f68b1e8..b079d85 100644
 +    mutable std::vector<SortKey> _sortedIndices;
      mutable bool _needsIndicesSorted{true};
  
++    // Off screen frame, kept between frames to avoid a new allocation each
++    // time: color in sRGB space (RGBA), depth and prim id per pixel.
++    mutable std::vector<float> _frameColors;
++    mutable std::vector<float> _frameDepths;
++    mutable std::vector<int32_t> _framePrimIDs;
++
++    // Duration of the last full resolution frame drawn to the end; picks
++    // the resolution of the preview frame.
++    mutable double _lastFullFrameSeconds{0.0};
++
      GfMatrix4f _worldToViewMtx;
-@@ -308,15 +373,7 @@ void GaussianSplatsRenderer::Impl::addGaussianSplats(
+     GfMatrix4f _projMatrix;
+ };
+@@ -308,15 +395,7 @@ void GaussianSplatsRenderer::Impl::addGaussianSplats(
          _splatNames.emplace_back(splatName);
          _splatPrimIDs.emplace_back(newSplats->primID);
  
@@ -215,7 +251,7 @@ index f68b1e8..b079d85 100644
          _needsIndicesSorted = true;
      }
  }
-@@ -333,15 +390,6 @@ void GaussianSplatsRenderer::Impl::removeGaussianSplats(
+@@ -333,15 +412,6 @@ void GaussianSplatsRenderer::Impl::removeGaussianSplats(
  
      size_t offset   = nameIt - _splatNames.begin();
  
@@ -231,7 +267,7 @@ index f68b1e8..b079d85 100644
      auto splatIt       = _splats.begin() + offset;
      auto splatPrimIDIt = _splatPrimIDs.begin() + offset;
  
-@@ -351,13 +399,15 @@ void GaussianSplatsRenderer::Impl::removeGaussianSplats(
+@@ -351,26 +421,69 @@ void GaussianSplatsRenderer::Impl::removeGaussianSplats(
      splatIt->clear();
      *splatPrimIDIt      = -1;
  
@@ -245,11 +281,71 @@ index f68b1e8..b079d85 100644
      HdParticleFieldRenderBuffer* depthRenderBuffer,
 -    HdParticleFieldRenderBuffer* primIDRenderBuffer) const
 +    HdParticleFieldRenderBuffer* primIDRenderBuffer,
++    const GaussianSplatsClearValues& clearValues,
 +    HdRenderThread* renderThread) const
++{
++    if (!colorRenderBuffer)
++        return false;
++
++    auto stopRequested = [renderThread]() {
++        return renderThread && renderThread->IsStopRequested();
++    };
++
++    // When a full frame is slow, each new view is first drawn at a lower
++    // resolution and shown at once, so the image follows the camera; the
++    // full resolution frame replaces it if the view does not change in the
++    // meantime. The splats are sorted once for both frames.
++    const int previewScale = _lastFullFrameSeconds > 0.4 ? 4
++                           : _lastFullFrameSeconds > 0.1 ? 2
++                           : 1;
++    if (previewScale > 1) {
++        drawFrame(colorRenderBuffer, depthRenderBuffer, primIDRenderBuffer,
++                  clearValues, renderThread, previewScale);
++        if (stopRequested()) {
++            return true;
++        }
++    }
++
++    const auto fullFrameStart = std::chrono::steady_clock::now();
++    drawFrame(colorRenderBuffer, depthRenderBuffer, primIDRenderBuffer,
++              clearValues, renderThread, 1);
++    if (!stopRequested()) {
++        _lastFullFrameSeconds = std::chrono::duration<double>(
++            std::chrono::steady_clock::now() - fullFrameStart).count();
++    }
++    return true;
++}
++
++void GaussianSplatsRenderer::Impl::drawFrame(
++    HdParticleFieldRenderBuffer* colorRenderBuffer,
++    HdParticleFieldRenderBuffer* depthRenderBuffer,
++    HdParticleFieldRenderBuffer* primIDRenderBuffer,
++    const GaussianSplatsClearValues& clearValues,
++    HdRenderThread* renderThread,
++    int scale) const
  {
      if (_needsIndicesSorted) {
          updateSortedIndices();
-@@ -399,142 +449,297 @@ bool GaussianSplatsRenderer::Impl::renderGaussianSplatScene(
+     }
+ 
+-    if (!colorRenderBuffer)
+-        return false;
+-
+     constexpr GfVec2f oneVec(1.0, 1.0);
+ 
+-
+-    const int w = colorRenderBuffer->GetWidth();
+-    const int h = colorRenderBuffer->GetHeight();
++    // The frame is drawn at 1/scale of the buffer resolution (same camera,
++    // fewer pixels), then enlarged in pass 4.
++    const int bufferWidth  = colorRenderBuffer->GetWidth();
++    const int bufferHeight = colorRenderBuffer->GetHeight();
++    const int w = (bufferWidth + scale - 1) / scale;
++    const int h = (bufferHeight + scale - 1) / scale;
+     const GfVec2f wh(w, h);
+ 
+     const float half_w  = w / 2.0f;
+@@ -399,144 +512,359 @@ bool GaussianSplatsRenderer::Impl::renderGaussianSplatScene(
             _worldToViewMtx[0][1], _worldToViewMtx[1][1], _worldToViewMtx[2][1],
             _worldToViewMtx[0][2], _worldToViewMtx[1][2], _worldToViewMtx[2][2]);
  
@@ -369,91 +465,93 @@ index f68b1e8..b079d85 100644
 +                                 3.0f * std::sqrt(cov2d[1][1]));
  
 -        GfVec2f bboxsize_ndc = GfCompDiv(bboxsize_cam, wh) * 2.0f;
-+            GfVec2f bboxsize_ndc = GfCompDiv(bboxsize_cam, wh) * 2.0f;
++            // The low resolution preview leaves out the splats whose whole
++            // ellipse fits in one of its pixels: barely visible at that
++            // size, they are most of the drawing cost of large scenes. The
++            // full resolution frame draws every splat.
++            if (scale > 1 && bboxsize_cam[0] < 0.5f && bboxsize_cam[1] < 0.5f) {
++                continue;
++            }
  
 -        GfVec2f bbox_ndc_min    = -bboxsize_ndc + pos_ndc_2d;
 -        GfVec2f bbox_ndc_max    =  bboxsize_ndc + pos_ndc_2d;
-+            GfVec2f bbox_ndc_min    = -bboxsize_ndc + pos_ndc_2d;
-+            GfVec2f bbox_ndc_max    =  bboxsize_ndc + pos_ndc_2d;
++            GfVec2f bboxsize_ndc = GfCompDiv(bboxsize_cam, wh) * 2.0f;
  
 -        GfVec2f bbox_screen_min = GfCompMult(bbox_ndc_min + oneVec, half_wh);
 -        GfVec2f bbox_screen_max = GfCompMult(bbox_ndc_max + oneVec, half_wh);
-+            GfVec2f bbox_screen_min = GfCompMult(bbox_ndc_min + oneVec, half_wh);
-+            GfVec2f bbox_screen_max = GfCompMult(bbox_ndc_max + oneVec, half_wh);
++            GfVec2f bbox_ndc_min    = -bboxsize_ndc + pos_ndc_2d;
++            GfVec2f bbox_ndc_max    =  bboxsize_ndc + pos_ndc_2d;
  
 -        int x1 = static_cast<int>(floor(bbox_screen_min[0]));
 -        int y1 = static_cast<int>(floor(bbox_screen_min[1]));
-+            int x1 = static_cast<int>(floor(bbox_screen_min[0]));
-+            int y1 = static_cast<int>(floor(bbox_screen_min[1]));
++            GfVec2f bbox_screen_min = GfCompMult(bbox_ndc_min + oneVec, half_wh);
++            GfVec2f bbox_screen_max = GfCompMult(bbox_ndc_max + oneVec, half_wh);
  
 -        int x2 = static_cast<int>(ceil(bbox_screen_max[0]));
 -        int y2 = static_cast<int>(ceil(bbox_screen_max[1]));
-+            int x2 = static_cast<int>(ceil(bbox_screen_max[0]));
-+            int y2 = static_cast<int>(ceil(bbox_screen_max[1]));
++            int x1 = static_cast<int>(floor(bbox_screen_min[0]));
++            int y1 = static_cast<int>(floor(bbox_screen_min[1]));
  
 -        if (x1 > w || x2 < 0 || y1 > h || y2 < 0) {
 -            // if the entire splat bound is outside the image then we can skip
 -            // the whole splat
 -            continue;
+-        }
++            int x2 = static_cast<int>(ceil(bbox_screen_max[0]));
++            int y2 = static_cast<int>(ceil(bbox_screen_max[1]));
+ 
+-        GfVec2i splatPixelSize = GfVec2i(x2 - x1, y2 - y1);
 +            if (x1 > w || x2 < 0 || y1 > h || y2 < 0) {
 +                // if the entire splat bound is outside the image then we can
 +                // skip the whole splat
 +                continue;
 +            }
-+
+ 
+-        // calculate the conic for the gaussian falloff.
+-        double det_inv = 1.0 / det;
+-        GfVec3f conic = GfVec3f(cov2d[1][1] * det_inv, -cov2d[0][1] * det_inv,
+-                        cov2d[0][0] * det_inv);
 +            GfVec2i splatPixelSize = GfVec2i(x2 - x1, y2 - y1);
-+
+ 
+-        GfVec3f camera_dir = splat.position - cam_loc;
+-        GfNormalize(&camera_dir);
 +            // calculate the conic for the gaussian falloff.
 +            double det_inv = 1.0 / det;
 +            out.conic = GfVec3f(cov2d[1][1] * det_inv,
 +                                -cov2d[0][1] * det_inv,
 +                                cov2d[0][0] * det_inv);
-+
+ 
+-        GfVec3f splat_color = splat.getColor(camera_dir);
+-        float splat_depth = ndcPos[2];
+-        int splat_primID = _splatPrimIDs[splat_index.first];
 +            GfVec3f camera_dir = splat.position - cam_loc;
 +            GfNormalize(&camera_dir);
-+
+ 
+-        // step in camera space of the splat for each pixel.
+-        GfVec2f bbox_cam_step_per_pixel =
+-            GfCompDiv(bboxsize_cam * 2.0f, splatPixelSize);
 +            out.color   = splat.getColor(camera_dir);
 +            out.opacity = splat.opacity;
 +            out.depth   = ndcPos[2];
 +            out.primID  = _splatPrimIDs[splat_index.set];
-+
+ 
+-        // calculate an OIIO ROI for the region covered by the splat.
+-        GfRect2i splatROI = GfRect2i({x1, y1}, {x2, y2});
 +            // step in camera space of the splat for each pixel.
 +            out.bboxsize_cam = bboxsize_cam;
 +            out.bbox_cam_step_per_pixel =
 +                GfCompDiv(bboxsize_cam * 2.0f, splatPixelSize);
-+
-+            out.splatROI = GfRect2i({x1, y1}, {x2, y2});
-+            out.visible  = true;
-         }
-+    });
-+    if (stopRequested()) {
-+        return true;
-+    }
  
--        GfVec2i splatPixelSize = GfVec2i(x2 - x1, y2 - y1);
--
--        // calculate the conic for the gaussian falloff.
--        double det_inv = 1.0 / det;
--        GfVec3f conic = GfVec3f(cov2d[1][1] * det_inv, -cov2d[0][1] * det_inv,
--                        cov2d[0][0] * det_inv);
--
--        GfVec3f camera_dir = splat.position - cam_loc;
--        GfNormalize(&camera_dir);
--
--        GfVec3f splat_color = splat.getColor(camera_dir);
--        float splat_depth = ndcPos[2];
--        int splat_primID = _splatPrimIDs[splat_index.first];
--
--        // step in camera space of the splat for each pixel.
--        GfVec2f bbox_cam_step_per_pixel =
--            GfCompDiv(bboxsize_cam * 2.0f, splatPixelSize);
--
--        // calculate an OIIO ROI for the region covered by the splat.
--        GfRect2i splatROI = GfRect2i({x1, y1}, {x2, y2});
--
 -        // clip the splatROI to the image
 -        GfRect2i clippedSplatROI = splatROI.GetIntersection(imageROI);
--
++            out.splatROI = GfRect2i({x1, y1}, {x2, y2});
++            out.visible  = true;
++        }
++    });
++    if (stopRequested()) {
++        return;
++    }
+ 
 -        for (int y = clippedSplatROI.GetMin()[1];
 -             y < clippedSplatROI.GetMax()[1]; ++y)
 -        {
@@ -487,12 +585,20 @@ index f68b1e8..b079d85 100644
 -                    if (primIDRenderBuffer) {
 -                        primIDRenderBuffer->Write(
 -                            imagePixelIndex, 1, &splat_primID);
+-                    }
+-                    if (depthRenderBuffer) {
+-                        depthRenderBuffer->Write(
+-                            imagePixelIndex, 1, &splat_depth);
 +    // Pass 2: list, for each band of rows, the splats that cover it, in
-+    // sorted order (a count, then a fill of one flat array).
++    // sorted order, in one flat array. The sorted splats are cut in chunks
++    // processed in parallel: each chunk counts its splats per band, the
++    // counts give each (band, chunk) pair its place in the array (bands in
++    // order, chunks in order within a band), then each chunk fills its
++    // places. The lists are the same as with a single threaded loop.
 +    constexpr int bandHeight = 16;
 +    const int bandCount = (h + bandHeight - 1) / bandHeight;
 +    if (bandCount <= 0) {
-+        return true;
++        return;
 +    }
 +    // Rows [first, last) of the splat clipped to the image; false if empty.
 +    auto clippedRows = [&](const ProjectedSplat& splat, int* first, int* last) {
@@ -501,65 +607,95 @@ index f68b1e8..b079d85 100644
 +        *last  = clipped.GetMax()[1];
 +        return clipped.GetMin()[0] < clipped.GetMax()[0] && *first < *last;
 +    };
-+    std::vector<size_t> bandStarts(bandCount + 1, 0);
-+    for (const ProjectedSplat& splat : projected) {
-+        int first, last;
-+        if (splat.visible && clippedRows(splat, &first, &last)) {
-+            for (int band = first / bandHeight;
-+                 band <= (last - 1) / bandHeight; ++band) {
-+                ++bandStarts[band + 1];
-+            }
-+        }
-+    }
-+    for (int band = 0; band < bandCount; ++band) {
-+        bandStarts[band + 1] += bandStarts[band];
-+    }
-+    std::vector<uint32_t> bandSplats(bandStarts.back());
-+    {
-+        std::vector<size_t> bandFill(bandStarts.begin(), bandStarts.end() - 1);
-+        for (size_t sortedIndex = 0; sortedIndex < sortedCount; ++sortedIndex) {
++    constexpr size_t splatsPerChunk = 16384;
++    const size_t chunkCount = std::max<size_t>(1,
++        std::min<size_t>(256, (sortedCount + splatsPerChunk - 1) / splatsPerChunk));
++    const size_t chunkSize = (sortedCount + chunkCount - 1) / chunkCount;
++    // Calls visit(sortedIndex, band) for each band each splat of the chunk
++    // covers, in sorted order.
++    auto forEachChunkBand = [&](size_t chunk, auto&& visit) {
++        const size_t chunkEnd = std::min(sortedCount, (chunk + 1) * chunkSize);
++        for (size_t sortedIndex = chunk * chunkSize; sortedIndex < chunkEnd;
++             ++sortedIndex) {
 +            int first, last;
 +            const ProjectedSplat& splat = projected[sortedIndex];
 +            if (splat.visible && clippedRows(splat, &first, &last)) {
 +                for (int band = first / bandHeight;
 +                     band <= (last - 1) / bandHeight; ++band) {
-+                    bandSplats[bandFill[band]++] =
-+                        static_cast<uint32_t>(sortedIndex);
++                    visit(sortedIndex, band);
 +                }
 +            }
 +        }
++    };
++    // chunkBandPlaces[chunk * bandCount + band]: first a count, then the
++    // place of the first splat of that chunk in that band's list.
++    std::vector<size_t> chunkBandPlaces(chunkCount * bandCount, 0);
++    WorkParallelForN(chunkCount, [&](size_t chunkBegin, size_t chunkEnd) {
++        for (size_t chunk = chunkBegin; chunk < chunkEnd; ++chunk) {
++            size_t* counts = &chunkBandPlaces[chunk * bandCount];
++            forEachChunkBand(chunk, [&](size_t, int band) { ++counts[band]; });
++        }
++    }, /*grainSize=*/1);
++    std::vector<size_t> bandStarts(bandCount + 1, 0);
++    size_t place = 0;
++    for (int band = 0; band < bandCount; ++band) {
++        bandStarts[band] = place;
++        for (size_t chunk = 0; chunk < chunkCount; ++chunk) {
++            size_t& count = chunkBandPlaces[chunk * bandCount + band];
++            const size_t chunkSplatsInBand = count;
++            count = place;
++            place += chunkSplatsInBand;
++        }
 +    }
++    bandStarts[bandCount] = place;
++    std::vector<uint32_t> bandSplats(place);
++    WorkParallelForN(chunkCount, [&](size_t chunkBegin, size_t chunkEnd) {
++        for (size_t chunk = chunkBegin; chunk < chunkEnd; ++chunk) {
++            size_t* places = &chunkBandPlaces[chunk * bandCount];
++            forEachChunkBand(chunk, [&](size_t sortedIndex, int band) {
++                bandSplats[places[band]++] = static_cast<uint32_t>(sortedIndex);
++            });
++        }
++    }, /*grainSize=*/1);
 +
-+    // Pass 3: each band draws its splats back to front over its own rows,
-+    // into a float RGBA copy of the band in sRGB space (the background
-+    // already in the color buffer, encoded to sRGB). Once every splat of the
-+    // band is drawn, the band is written back to the color buffer in linear
-+    // space; a stopped band is not written, so no half converted band shows.
++    // Pass 3: each band draws its splats back to front over its own rows of
++    // the off screen frame, which starts from the clear values (color in
++    // float sRGB space, so no 8 bit rounding per splat). The buffers shown
++    // by the viewer are not touched until pass 4.
++    const size_t pixelCount = size_t(w) * h;
++    _frameColors.resize(pixelCount * 4);
++    if (depthRenderBuffer) {
++        _frameDepths.resize(pixelCount);
++    }
++    if (primIDRenderBuffer) {
++        _framePrimIDs.resize(pixelCount);
++    }
++    const float clearSrgb[4] = {
++        linearToSrgb(clearValues.color[0]), linearToSrgb(clearValues.color[1]),
++        linearToSrgb(clearValues.color[2]), clearValues.color[3]};
 +    // How many splats a band draws between two polls of the stop request.
 +    constexpr size_t splatsPerStopCheck = 4096;
 +    WorkParallelForN(bandCount, [&](size_t bandBegin, size_t bandEnd) {
-+        std::vector<float> bandColors;
 +        for (size_t band = bandBegin; band < bandEnd; ++band) {
 +            const int bandMinY = static_cast<int>(band) * bandHeight;
 +            const int bandMaxY = std::min(h, bandMinY + bandHeight);
 +            size_t splatsUntilStopCheck = splatsPerStopCheck;
 +
-+            if (colorRenderBuffer) {
-+                bandColors.resize(size_t(w) * (bandMaxY - bandMinY) * 4);
-+                float* pixel = bandColors.data();
-+                for (int y = bandMinY; y < bandMaxY; ++y) {
-+                    for (int x = 0; x < w; ++x, pixel += 4) {
-+                        const GfVec4f background =
-+                            colorRenderBuffer->ReadColor(GfVec2i(x, y));
-+                        pixel[0] = linearToSrgb(background[0]);
-+                        pixel[1] = linearToSrgb(background[1]);
-+                        pixel[2] = linearToSrgb(background[2]);
-+                        pixel[3] = background[3];
-                     }
--                    if (depthRenderBuffer) {
--                        depthRenderBuffer->Write(
--                            imagePixelIndex, 1, &splat_depth);
-+                }
++            // Start the band from the background.
++            const size_t bandFirstPixel = size_t(bandMinY) * w;
++            const size_t bandEndPixel   = size_t(bandMaxY) * w;
++            for (size_t p = bandFirstPixel; p < bandEndPixel; ++p) {
++                std::copy(clearSrgb, clearSrgb + 4, &_frameColors[p * 4]);
++            }
++            if (depthRenderBuffer) {
++                std::fill(_frameDepths.begin() + bandFirstPixel,
++                          _frameDepths.begin() + bandEndPixel,
++                          clearValues.depth);
++            }
++            if (primIDRenderBuffer) {
++                std::fill(_framePrimIDs.begin() + bandFirstPixel,
++                          _framePrimIDs.begin() + bandEndPixel,
++                          clearValues.primID);
 +            }
 +
 +            for (size_t entry = bandStarts[band];
@@ -616,68 +752,91 @@ index f68b1e8..b079d85 100644
 +                            continue;
 +                        alpha = std::min(0.99f, alpha);
 +
++                        const size_t framePixel = size_t(y) * w + x;
 +                        if (alpha > 0.1) {
 +                            if (primIDRenderBuffer) {
-+                                primIDRenderBuffer->Write(
-+                                    imagePixelIndex, 1, &splat.primID);
++                                _framePrimIDs[framePixel] = splat.primID;
 +                            }
 +                            if (depthRenderBuffer) {
-+                                depthRenderBuffer->Write(
-+                                    imagePixelIndex, 1, &splat.depth);
++                                _frameDepths[framePixel] = splat.depth;
 +                            }
 +                        }
 +
-+                        if (colorRenderBuffer) {
-+                            // "over" in float: no 8 bit rounding per splat.
-+                            float* pixel = &bandColors[
-+                                (size_t(y - bandMinY) * w + x) * 4];
-+                            const float invAlpha = 1.0f - alpha;
-+                            pixel[0] = splat.color[0] * alpha + pixel[0] * invAlpha;
-+                            pixel[1] = splat.color[1] * alpha + pixel[1] * invAlpha;
-+                            pixel[2] = splat.color[2] * alpha + pixel[2] * invAlpha;
-+                            pixel[3] = alpha + pixel[3] * invAlpha;
-+                        }
-+                    }
-+                }
-+            }
-+
-+            // The band is complete: write it back in linear space.
-+            if (colorRenderBuffer) {
-+                const float* pixel = bandColors.data();
-+                for (int y = bandMinY; y < bandMaxY; ++y) {
-+                    for (int x = 0; x < w; ++x, pixel += 4) {
-+                        const float linear[4] = {
-+                            srgbToLinear(pixel[0]), srgbToLinear(pixel[1]),
-+                            srgbToLinear(pixel[2]), pixel[3]};
-+                        colorRenderBuffer->Write(GfVec2i(x, y), 4, linear);
++                        // "over" in float sRGB space.
++                        float* pixel = &_frameColors[framePixel * 4];
++                        const float invAlpha = 1.0f - alpha;
++                        pixel[0] = splat.color[0] * alpha + pixel[0] * invAlpha;
++                        pixel[1] = splat.color[1] * alpha + pixel[1] * invAlpha;
++                        pixel[2] = splat.color[2] * alpha + pixel[2] * invAlpha;
++                        pixel[3] = alpha + pixel[3] * invAlpha;
 +                    }
                  }
              }
          }
--    }
 +    }, /*grainSize=*/1);
++
++    // A stopped frame is dropped: the previous image stays on screen.
++    if (stopRequested()) {
++        return;
+     }
  
-     return true;
+-    return true;
++    // Pass 4: the frame is complete, copy it to the buffers (color written
++    // in linear space), row by row in parallel; each frame pixel fills a
++    // scale x scale block of the buffer.
++    WorkParallelForN(bufferHeight, [&](size_t rowBegin, size_t rowEnd) {
++        for (size_t row = rowBegin; row < rowEnd; ++row) {
++            const int y = static_cast<int>(row);
++            const size_t frameRow = size_t(y / scale) * w;
++            {
++                for (int x = 0; x < bufferWidth; ++x) {
++                    const GfVec2i imagePixelIndex(x, y);
++                    const size_t framePixel = frameRow + x / scale;
++                    const float* pixel = &_frameColors[framePixel * 4];
++                    const float linear[4] = {
++                        srgbToLinear(pixel[0]), srgbToLinear(pixel[1]),
++                        srgbToLinear(pixel[2]), pixel[3]};
++                    colorRenderBuffer->Write(imagePixelIndex, 4, linear);
++                    if (depthRenderBuffer) {
++                        depthRenderBuffer->Write(
++                            imagePixelIndex, 1, &_frameDepths[framePixel]);
++                    }
++                    if (primIDRenderBuffer) {
++                        primIDRenderBuffer->Write(
++                            imagePixelIndex, 1, &_framePrimIDs[framePixel]);
++                    }
++                }
++            }
++        }
++    });
  }
-@@ -565,9 +770,11 @@ void GaussianSplatsRenderer::removeGaussianSplats(
+ 
+ GaussianSplatsRenderer::GaussianSplatsRenderer()
+@@ -565,9 +893,12 @@ void GaussianSplatsRenderer::removeGaussianSplats(
  bool GaussianSplatsRenderer::renderGaussianSplatScene(
      HdParticleFieldRenderBuffer* colorRenderBuffer,
      HdParticleFieldRenderBuffer* depthRenderBuffer,
 -    HdParticleFieldRenderBuffer* primIDRenderBuffer) const {
 +    HdParticleFieldRenderBuffer* primIDRenderBuffer,
++    const GaussianSplatsClearValues& clearValues,
 +    HdRenderThread* renderThread) const {
      return pImpl->renderGaussianSplatScene(
 -        colorRenderBuffer, depthRenderBuffer, primIDRenderBuffer);
 +        colorRenderBuffer, depthRenderBuffer, primIDRenderBuffer,
-+        renderThread);
++        clearValues, renderThread);
  }
  
  PXR_NAMESPACE_CLOSE_SCOPE
 diff --git a/extras/imaging/examples/hdParticleField/gsRenderer.h b/extras/imaging/examples/hdParticleField/gsRenderer.h
-index f64c955..e1199ee 100644
+index f64c955..465bb70 100644
 --- a/extras/imaging/examples/hdParticleField/gsRenderer.h
 +++ b/extras/imaging/examples/hdParticleField/gsRenderer.h
-@@ -15,6 +15,7 @@
+@@ -11,10 +11,12 @@
+ #include "pxr/pxr.h"
+ #include "pxr/base/gf/quatf.h"
+ #include "pxr/base/gf/vec3f.h"
++#include "pxr/base/gf/vec4f.h"
+ #include "pxr/base/vt/array.h"
  #include "pxr/base/gf/matrix4f.h"
  
  #include "renderBuffer.h"
@@ -685,87 +844,55 @@ index f64c955..e1199ee 100644
  
  #include <memory>
  
-@@ -44,10 +45,14 @@ class GaussianSplatsRenderer {
+@@ -34,6 +36,13 @@ struct GaussianSplats {
+     int sphericalHarmonicsDegree;
+ };
+ 
++// Background values of the AOVs: every frame starts from them.
++struct GaussianSplatsClearValues {
++    GfVec4f color{0.0f, 0.0f, 0.0f, 1.0f};  // linear
++    float depth{1.0f};
++    int32_t primID{-1};
++};
++
+ class GaussianSplatsRenderer {
+   public:
+     GaussianSplatsRenderer();
+@@ -44,10 +53,17 @@ class GaussianSplatsRenderer {
      void addGaussianSplats(const std::string& splatName,
                             GaussianSplats::Ptr newSplats);
      void removeGaussianSplats(const std::string& splatName);
 +    // renderThread, when given, is polled during the frame: a stop request
 +    // (camera move, scene edit) ends the frame early instead of waiting for
-+    // every splat to be drawn.
++    // every splat to be drawn. The frame is drawn off screen and copied to
++    // the buffers only once complete: a stopped frame leaves the previous
++    // image on screen instead of a half drawn one over the background.
      bool renderGaussianSplatScene(
          HdParticleFieldRenderBuffer* colorRenderBuffer,
          HdParticleFieldRenderBuffer* depthRenderBuffer,
 -        HdParticleFieldRenderBuffer* primIDRenderBuffer) const;
 +        HdParticleFieldRenderBuffer* primIDRenderBuffer,
++        const GaussianSplatsClearValues& clearValues,
 +        HdRenderThread* renderThread = nullptr) const;
  
    private:
      class Impl;
-diff --git a/extras/imaging/examples/hdParticleField/renderBuffer.cpp b/extras/imaging/examples/hdParticleField/renderBuffer.cpp
-index 435f43e..85061f4 100644
---- a/extras/imaging/examples/hdParticleField/renderBuffer.cpp
-+++ b/extras/imaging/examples/hdParticleField/renderBuffer.cpp
-@@ -140,6 +140,32 @@ void HdParticleFieldRenderBuffer::OverColor(
-     _WriteOutput(_format, dst, 4, p);
- }
- 
-+GfVec4f HdParticleFieldRenderBuffer::ReadColor(const GfVec2i& pixel) const
-+{
-+    size_t idx        = pixel[1] * _width + pixel[0];
-+    size_t formatSize = HdDataSizeOfFormat(_format);
-+    const uint8_t* src = &_buffer[idx * formatSize];
-+
-+    HdFormat componentFormat = HdGetComponentFormat(_format);
-+    size_t componentCount    = std::min<size_t>(4, HdGetComponentCount(_format));
-+
-+    GfVec4f color(0.0f, 0.0f, 0.0f, 1.0f);
-+    for (size_t c = 0; c < componentCount; ++c) {
-+        if (componentFormat == HdFormatFloat32) {
-+            color[c] = ((const float*)src)[c];
-+        } else if (componentFormat == HdFormatFloat16) {
-+            GfHalf half;
-+            half.setBits(((const uint16_t*)src)[c]);
-+            color[c] = half;
-+        } else if (componentFormat == HdFormatUNorm8) {
-+            color[c] = src[c] / 255.0f;
-+        } else if (componentFormat == HdFormatSNorm8) {
-+            color[c] = ((const int8_t*)src)[c] / 127.0f;
-+        }
-+    }
-+    return color;
-+}
-+
- void HdParticleFieldRenderBuffer::Clear(
-     size_t numComponents, float const* value)
- {
-diff --git a/extras/imaging/examples/hdParticleField/renderBuffer.h b/extras/imaging/examples/hdParticleField/renderBuffer.h
-index 5319cf2..3510d81 100644
---- a/extras/imaging/examples/hdParticleField/renderBuffer.h
-+++ b/extras/imaging/examples/hdParticleField/renderBuffer.h
-@@ -12,6 +12,7 @@
- #include "pxr/base/gf/vec3i.h"
- #include "pxr/base/gf/vec2i.h"
- #include "pxr/base/gf/vec3f.h"
-+#include "pxr/base/gf/vec4f.h"
- #include "pxr/imaging/hd/renderBuffer.h"
- 
- #include "debugCodes.h"
-@@ -125,6 +126,10 @@ class HdParticleFieldRenderBuffer : public HdRenderBuffer {
-     /// Write a vec3f and alpha, overing on top the prior color.
-     void OverColor(const GfVec2i& pixel, GfVec3f color, float alpha);
- 
-+    /// Read the color of a pixel as RGBA floats, whatever the buffer
-+    /// format (8 bit, half or float; alpha 1 for 3 component formats).
-+    GfVec4f ReadColor(const GfVec2i& pixel) const;
-+
-     /// Clear the renderbuffer with a float, vec2f, vec3f, or vec4f.
-     /// This should only be called on a mapped buffer. Extra components will
-     /// be silently discarded; if not enough are provided for the buffer, the
 diff --git a/extras/imaging/examples/hdParticleField/renderDelegate.cpp b/extras/imaging/examples/hdParticleField/renderDelegate.cpp
-index a80a960..6ada011 100644
+index a80a960..45c752b 100644
 --- a/extras/imaging/examples/hdParticleField/renderDelegate.cpp
 +++ b/extras/imaging/examples/hdParticleField/renderDelegate.cpp
-@@ -210,8 +210,10 @@ HdAovDescriptor HdParticleFieldRenderDelegate::GetDefaultAovDescriptor(
+@@ -35,7 +35,9 @@ const TfTokenVector HdParticleFieldRenderDelegate::SUPPORTED_BPRIM_TYPES = {
+ static void _RenderCallback(
+     HdParticleFieldRenderer* renderer, HdRenderThread* renderThread)
+ {
+-    renderer->Clear();
++    // No Clear() here: the frame is drawn off screen from the clear values
++    // and replaces the buffers only once complete, so the previous image
++    // stays on screen while the camera moves.
+     renderer->Render(renderThread);
+ }
+ 
+@@ -210,8 +212,10 @@ HdAovDescriptor HdParticleFieldRenderDelegate::GetDefaultAovDescriptor(
      const TfToken& aovName) const
  {
      if (aovName == HdAovTokens->color) {
@@ -791,7 +918,7 @@ index bf91368..d94cb86 100644
  
              _depthBuffer.Allocate(dimensions, HdFormatFloat32,
 diff --git a/extras/imaging/examples/hdParticleField/renderer.cpp b/extras/imaging/examples/hdParticleField/renderer.cpp
-index e285a60..8235895 100644
+index e285a60..08dcdf6 100644
 --- a/extras/imaging/examples/hdParticleField/renderer.cpp
 +++ b/extras/imaging/examples/hdParticleField/renderer.cpp
 @@ -292,9 +292,10 @@ void HdParticleFieldRenderer::Render(HdRenderThread* renderThread) {
@@ -814,7 +941,48 @@ index e285a60..8235895 100644
              if (!_gsRenderer.renderGaussianSplatScene(
 -                    colorRenderBuffer, depthRenderBuffer, primIDRenderBuffer)) {
 +                    colorRenderBuffer, depthRenderBuffer, primIDRenderBuffer,
-+                    renderThread)) {
++                    _GetClearValues(), renderThread)) {
                  printf("error occurred while rendering\n");
              }
          }
+@@ -402,6 +404,26 @@ void HdParticleFieldRenderer::Clear() {
+     }
+ }
+ 
++GaussianSplatsClearValues HdParticleFieldRenderer::_GetClearValues() const {
++    GaussianSplatsClearValues clearValues;
++    for (size_t i = 0; i < _aovBindings.size(); ++i) {
++        const VtValue& clearValue = _aovBindings[i].clearValue;
++        if (clearValue.IsEmpty()) {
++            continue;
++        }
++        if (_aovNames[i].name == HdAovTokens->color) {
++            clearValues.color = _GetClearColor(clearValue);
++        } else if (_aovNames[i].name == HdAovTokens->depth &&
++                   clearValue.IsHolding<float>()) {
++            clearValues.depth = clearValue.UncheckedGet<float>();
++        } else if (_aovNames[i].name == HdAovTokens->primId &&
++                   clearValue.IsHolding<int32_t>()) {
++            clearValues.primID = clearValue.UncheckedGet<int32_t>();
++        }
++    }
++    return clearValues;
++}
++
+ /* static */
+ GfVec4f HdParticleFieldRenderer::_GetClearColor(VtValue const& clearValue) {
+     HdTupleType type = HdGetValueTupleType(clearValue);
+diff --git a/extras/imaging/examples/hdParticleField/renderer.h b/extras/imaging/examples/hdParticleField/renderer.h
+index 0427fbc..bfd3896 100644
+--- a/extras/imaging/examples/hdParticleField/renderer.h
++++ b/extras/imaging/examples/hdParticleField/renderer.h
+@@ -86,6 +86,9 @@ class HdParticleFieldRenderer final {
+     // Return the clear color to use for the given VtValue.
+     static GfVec4f _GetClearColor(VtValue const& clearValue);
+ 
++    // Background of the color, depth and prim id AOVs, from their bindings.
++    GaussianSplatsClearValues _GetClearValues() const;
++
+     // The bound aovs for this renderer.
+     HdRenderPassAovBindingVector _aovBindings;
+     // Parsed AOV name tokens.

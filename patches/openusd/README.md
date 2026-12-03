@@ -6,6 +6,6 @@ Each patch is checked on its own against the sources, so two patches must not ch
 
 | Patch | Why |
 |-------|-----|
-| `0001-hdParticleField-splat-drawing.patch` | `hdParticleField` is the only render delegate that draws Gaussian splats in OpenUSD 26.11. The sample draws on one core, cannot stop a frame when the camera moves, and writes sRGB colors to an 8 bit buffer that viewers encode to sRGB a second time (washed out or banded colors). The patch stops frames early, sorts once per view, draws in parallel bands, and writes linear colors blended in float. |
+| `0001-hdParticleField-splat-drawing.patch` | `hdParticleField` is the only render delegate that draws Gaussian splats in OpenUSD 26.11. The sample draws on one core, cannot stop a frame when the camera moves, shows half drawn frames over a gray background, and writes sRGB colors to an 8 bit buffer that viewers encode to sRGB a second time (washed out or banded colors). The patch stops frames early, sorts once per view, draws in parallel bands off screen (a frame replaces the image only once complete, after a low resolution preview on slow scenes), and writes linear colors blended in float. |
 
 Measure a change with `tools/bench_splat.py` (load, frame and navigation times on real scenes, image compared with a reference run; `--color-correction sRGB` records the image as usdview shows it).
