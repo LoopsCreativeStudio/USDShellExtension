@@ -65,3 +65,35 @@ Describe "_USD_FindIni" {
         _USD_FindIni @($script:missingIni, $script:emptyIni) | Should -BeNullOrEmpty
     }
 }
+
+Describe "_USD_PythonPath" {
+    BeforeAll {
+        # Write an ini with both PYTHONPATH keys, like the installed UsdShellExtension.ini.
+        function Initialize-PythonPathIni {
+            param([string]$UsdPythonPath, [string]$PythonPythonPath)
+            $path = Join-Path $TestDrive "pythonpath.ini"
+            @(
+                "[USD]"
+                "PYTHONPATH=$UsdPythonPath"
+                "[PYTHON]"
+                "PYTHONPATH=$PythonPythonPath"
+            ) | Set-Content -LiteralPath $path
+            return $path
+        }
+    }
+
+    It "joins [USD] PYTHONPATH (pxr) and [PYTHON] PYTHONPATH (PySide6), pxr first" {
+        $ini = Initialize-PythonPathIni "C:\usd\lib\python" "C:\usd\pip-packages"
+        _USD_PythonPath $ini | Should -Be "C:\usd\lib\python;C:\usd\pip-packages"
+    }
+
+    It "keeps [USD] PYTHONPATH alone when [PYTHON] PYTHONPATH is empty" {
+        $ini = Initialize-PythonPathIni "C:\usd\lib\python" ""
+        _USD_PythonPath $ini | Should -Be "C:\usd\lib\python"
+    }
+
+    It "keeps [PYTHON] PYTHONPATH alone when [USD] PYTHONPATH is empty" {
+        $ini = Initialize-PythonPathIni "" "C:\usd\pip-packages"
+        _USD_PythonPath $ini | Should -Be "C:\usd\pip-packages"
+    }
+}

@@ -56,6 +56,20 @@ function _USD_FindIni {
     }
 }
 
+function _USD_PythonPath {
+    <#
+    Return the PYTHONPATH of the USD tools: [USD] PYTHONPATH (the pxr
+    package) then [PYTHON] PYTHONPATH (pip-packages, with PySide6 needed by
+    usdview and usdrecord), skipping empty values.
+    #>
+    param([string]$Path)
+    $pythonPaths = @(
+        (_USD_ReadIni $Path "USD"    "PYTHONPATH"),
+        (_USD_ReadIni $Path "PYTHON" "PYTHONPATH")
+    ) | Where-Object { $_ }
+    return ($pythonPaths -join ';')
+}
+
 # ---------------------------------------------------------------------------
 # Locate UsdShellExtension.ini
 # ---------------------------------------------------------------------------
@@ -81,7 +95,7 @@ if (-not $_ini) {
 
 $_usdBin    = _USD_ReadIni $_ini "USD"    "PATH"
 $_pyHome    = _USD_ReadIni $_ini "PYTHON" "PATH"
-$_pythonPath = _USD_ReadIni $_ini "USD"    "PYTHONPATH"
+$_pythonPath = _USD_PythonPath $_ini
 # Strip trailing separators from PYTHONHOME
 $_pyHomeClean = $_pyHome.TrimEnd('\', ';', '/')
 
@@ -156,4 +170,4 @@ Remove-Variable _candidates, _ini, _usdBin, _pyHome, _pyHomeClean, `
                 _pythonPath, _dotSourced, _pythonExe, _tools, _tool, _dir, `
                 _toolDefinitions `
                 -ErrorAction SilentlyContinue
-Remove-Item Function:_USD_ReadIni, Function:_USD_FindIni -ErrorAction SilentlyContinue
+Remove-Item Function:_USD_ReadIni, Function:_USD_FindIni, Function:_USD_PythonPath -ErrorAction SilentlyContinue
