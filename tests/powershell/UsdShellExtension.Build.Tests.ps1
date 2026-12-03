@@ -603,7 +603,7 @@ Describe "Invoke-OpenUsdPatch" {
     BeforeAll {
         # A one-file git repository standing in for the OpenUSD clone, and
         # a patch made from an edit of that file.
-        function New-PatchedSource {
+        function Initialize-PatchedSource {
             param([string]$Root)
             $source = Join-Path $Root 'src'
             $patches = Join-Path $Root 'patches'
@@ -620,7 +620,7 @@ Describe "Invoke-OpenUsdPatch" {
     }
 
     It "applies the patches not applied yet and returns their names" {
-        $tree = New-PatchedSource -Root (Join-Path $TestDrive 'apply')
+        $tree = Initialize-PatchedSource -Root (Join-Path $TestDrive 'apply')
 
         $applied = @(Invoke-OpenUsdPatch -Source $tree.Source -PatchDirectory $tree.Patches)
 
@@ -629,7 +629,7 @@ Describe "Invoke-OpenUsdPatch" {
     }
 
     It "skips a patch already applied, so a second build changes nothing" {
-        $tree = New-PatchedSource -Root (Join-Path $TestDrive 'twice')
+        $tree = Initialize-PatchedSource -Root (Join-Path $TestDrive 'twice')
         Invoke-OpenUsdPatch -Source $tree.Source -PatchDirectory $tree.Patches | Out-Null
 
         @(Invoke-OpenUsdPatch -Source $tree.Source -PatchDirectory $tree.Patches).Count | Should -Be 0
@@ -637,14 +637,14 @@ Describe "Invoke-OpenUsdPatch" {
     }
 
     It "throws when a patch no longer applies, naming it" {
-        $tree = New-PatchedSource -Root (Join-Path $TestDrive 'conflict')
+        $tree = Initialize-PatchedSource -Root (Join-Path $TestDrive 'conflict')
         Set-Content -Path (Join-Path $tree.Source 'renderer.cpp') -Value @('int a = 1;', 'int b = 9;')
 
         { Invoke-OpenUsdPatch -Source $tree.Source -PatchDirectory $tree.Patches } | Should -Throw '*0001-change-b.patch*'
     }
 
     It "returns nothing when there is no patch folder" {
-        $tree = New-PatchedSource -Root (Join-Path $TestDrive 'none')
+        $tree = Initialize-PatchedSource -Root (Join-Path $TestDrive 'none')
 
         @(Invoke-OpenUsdPatch -Source $tree.Source -PatchDirectory (Join-Path $TestDrive 'missing')).Count | Should -Be 0
     }
