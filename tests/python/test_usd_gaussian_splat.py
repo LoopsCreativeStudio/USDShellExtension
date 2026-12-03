@@ -183,45 +183,6 @@ def test_round_trip_ply_usd_ply_gives_back_the_source_values(tmp_path, monkeypat
         assert list(exported_row) == pytest.approx(list(source_row), abs=1e-5)
 
 
-def test_drops_the_splats_too_transparent_to_show_in_an_8_bit_image(tmp_path, monkeypatch):
-    names, rows = write_degree_one_splat_ply(tmp_path / "cactus.ply")
-    # A third splat between the two, opacity logit -10 (sigmoid 4.5e-5, below 1/255).
-    opacity_column = names.index("opacity")
-    transparent_row = tuple(-10.0 if column == opacity_column else 100.0 + column for column in range(len(names)))
-    write_binary_ply(tmp_path / "cactus.ply", ["element vertex 3"] + ["property float %s" % name for name in names],
-                     [rows[0], transparent_row, rows[1]])
-
-    assert run_main(monkeypatch, tmp_path / "cactus.ply") == 0
-
-    # The kept splats stay aligned across every attribute, SH included.
-    converted = read_splat_attributes(tmp_path / "cactus.usdc")
-    assert converted["positions"] == [(0.0, 1.0, 2.0), (3.0, 4.0, 5.0)]
-    assert len(converted["scales"]) == len(converted["orientations"]) == len(converted["opacities"]) == 2
-    assert converted["sh_element_size"] == 4
-    assert flatten(converted["sh"][4:8]) == pytest.approx([0.4, 0.5, 0.6] + [10.0 + i for i in (0, 3, 6, 1, 4, 7, 2, 5, 8)])
-
-
-def test_drops_the_transparent_splats_of_an_spz_too(tmp_path, monkeypatch):
-    import py3dgsSpzToUsd
-
-    def convert_with_one_transparent_splat(spz_path, usd_path, prim_name):
-        stage, splat = define_y_up_splat(usd_path, [(0.0, 1.0, 0.0), (5.0, 5.0, 5.0)], [(1.0, 0.0, 0.0, 0.0)] * 2)
-        splat.GetOpacitiesAttr().Set([0.5, 0.001])
-        stage.Save()
-
-    monkeypatch.setattr(py3dgsSpzToUsd, "convert_spz_to_usd", convert_with_one_transparent_splat)
-    (tmp_path / "lizard.spz").write_bytes(b"")
-
-    assert run_main(monkeypatch, tmp_path / "lizard.spz") == 0
-
-    from pxr import Usd, UsdVol
-    stage = Usd.Stage.Open(str(tmp_path / "lizard.usdc"))
-    splat = UsdVol.ParticleField3DGaussianSplat(stage.GetDefaultPrim())
-    assert [tuple(position) for position in splat.GetPositionsAttr().Get()] == [(0.0, 1.0, 0.0)]
-    assert list(splat.GetOpacitiesAttr().Get()) == [0.5]
-    assert len(splat.GetRadianceSphericalHarmonicsCoefficientsAttr().Get()) == 1
-
-
 def test_exports_a_y_up_splat_to_the_y_down_ply_convention(tmp_path, monkeypatch):
     from pxr import Gf
 

@@ -41,9 +41,6 @@ PLY_TYPES = {
 # Same limit as the OpenUSD converter for the authored extent.
 EXTENT_LIMIT = 50000.0
 
-# Below this opacity a splat changes no channel of an 8 bit pixel by a step.
-MIN_VISIBLE_OPACITY = 1.0 / 255.0
-
 
 def read_ply_header(ply_file):
     """Read the header of a PLY file, leaving the file at the start of the data
@@ -251,72 +248,6 @@ def convert_ply_to_usd(ply_path, usd_path, prim_name):
     stage.Save()
 
 
-def remove_transparent_splats(usd_path):
-    """Remove the splats too transparent to change an 8 bit pixel
-
-    A splat of opacity below 1/255 changes no channel of an 8 bit image by a
-    full step, yet each one costs sorting and drawing time. 3DGS training
-    leaves many of them (often 10 to 30 percent of the file).
-
-    Args:
-        usd_path (str): USD file holding ParticleField3DGaussianSplat prims,
-            rewritten in place when splats are removed.
-
-    Returns:
-        int: Number of splats removed.
-    """
-    from pxr import Usd, UsdVol
-
-    stage = Usd.Stage.Open(usd_path)
-    removed_count = 0
-    for prim in stage.Traverse():
-        if not prim.IsA(UsdVol.ParticleField3DGaussianSplat):
-            continue
-        splat = UsdVol.ParticleField3DGaussianSplat(prim)
-        opacities = splat.GetOpacitiesAttr().Get()
-        if not opacities:
-            continue
-        splat_count = len(opacities)
-
-        # Runs [start, end) of consecutive splats to keep: one slice per run
-        # instead of one per splat.
-        kept_runs = []
-        run_start = None
-        for index, opacity in enumerate(opacities):
-            if opacity >= MIN_VISIBLE_OPACITY:
-                if run_start is None:
-                    run_start = index
-            elif run_start is not None:
-                kept_runs.append((run_start, index))
-                run_start = None
-        if run_start is not None:
-            kept_runs.append((run_start, splat_count))
-        kept_count = sum(end - start for start, end in kept_runs)
-        if kept_count == splat_count:
-            continue
-
-        # Every per-splat array, whatever its precision (float or half) and
-        # its values per splat (SH: elementSize vectors per splat).
-        per_splat_attributes = [splat.GetPositionsAttr(), splat.GetOrientationsAttr(), splat.GetScalesAttr(),
-                                splat.GetOpacitiesAttr(), splat.GetRadianceSphericalHarmonicsCoefficientsAttr()]
-        for attribute in per_splat_attributes:
-            values = attribute.Get()
-            if not values or len(values) % splat_count:
-                continue
-            raw_view = memoryview(values)
-            value_bytes = raw_view.cast('B')
-            bytes_per_splat = len(value_bytes) // splat_count
-            kept_bytes = b''.join(value_bytes[start * bytes_per_splat:end * bytes_per_splat]
-                                  for start, end in kept_runs)
-            attribute.Set(type(values).FromBuffer(memoryview(kept_bytes).cast(raw_view.format)))
-        # The authored extent still bounds the kept splats: left as is.
-        removed_count += splat_count - kept_count
-
-    if removed_count:
-        stage.Save()
-    return removed_count
-
-
 def convert_to_usd(input_path):
     """Convert a .ply or .spz Gaussian splat file to <name>.usdc beside it
 
@@ -350,10 +281,6 @@ def convert_to_usd(input_path):
         py3dgsSpzToUsd.convert_spz_to_usd(input_path, output_path, prim_name)
     else:
         raise ValueError("unsupported file type '%s' (expected .ply or .spz)." % source_extension)
-
-    removed_count = remove_transparent_splats(output_path)
-    if removed_count:
-        print("Removed %d splats too transparent to show (opacity below 1/255)" % removed_count)
     return output_path
 
 
