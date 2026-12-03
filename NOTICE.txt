@@ -151,11 +151,19 @@ KitchenSet and UsdSkel
   Source: https://openusd.org/release/dl_downloads.html#assets
   License: Apache License 2.0 (same terms as OpenUSD, see section 1 above).
 
-ALab (Animal Logic Lab)
-  Provided by Animal Logic as an open USD production scene.
-  Source: https://animallogic.com/technology/alab/
-  License: Creative Commons Attribution 4.0 International (CC BY 4.0).
-  Credit: Animal Logic
+Netflix Animation Studios ALab
+  Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.
+  Source: https://dpel.aswf.io/alab/
+  License: ASWF Digital Assets License v1.1. Used for software product
+  demonstration only; no endorsement by the copyright holder is implied.
+
+MaterialX example materials
+  Example materials, textures and environment map shipped with MaterialX
+  1.39.5 (resources/Materials/Examples, resources/Images, resources/Lights).
+  Copyright Contributors to the MaterialX Project.
+  Source: https://github.com/AcademySoftwareFoundation/MaterialX
+  License: Apache License 2.0. Textures from ambientCG and environment map
+  (san_giuseppe_bridge.hdr) from Poly Haven, both CC0 1.0 Universal.
 
 -------------------------------------------------------------------------------
 6. Windows Logo

@@ -77,8 +77,20 @@ See [Features](docs/features.md) for the full description of each command.
 ### Timeline
 ![Windows preview animation](docs/img/feat_animation.gif)
 
+### Gaussian Splat
+![Convert a PLY Gaussian splat to USD](docs/img/feat_gsplat.gif)
+
+### MaterialX
+![MaterialX materials in thumbnails and preview](docs/img/feat_materialx.gif)
+
+4 shading models: StandardSurface, OpenPbr, GltfPbr and DisneyPrincipled.
+
 
 Demo scenes: [KitchenSet and UsdSkel](https://openusd.org/release/dl_downloads.html#assets) (Pixar, Apache 2.0).
+
+Gaussian Splat: [Netflix Animation Studios ALab](https://dpel.aswf.io/alab/) Copyright 2025 Netflix, Inc. All rights reserved. (ASWF Digital Assets License v1.1).
+
+MaterialX: [MaterialX example materials](https://github.com/AcademySoftwareFoundation/MaterialX) (ASWF, Apache 2.0), textures from ambientCG and environment from Poly Haven (CC0).
 
 ## Documentation
 
