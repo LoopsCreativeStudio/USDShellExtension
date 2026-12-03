@@ -577,6 +577,34 @@ def setStyleSheetUsingState(app, resourceDir):
     app.setStyleSheet(sheetString)
 
 
+def splat_renderer_for_stage(stage):
+    """Return the Gaussian splat renderer when the stage holds only splats
+
+    Storm and the other bundled renderers draw no Gaussian splat, and
+    hdParticleField draws nothing else: a stage of splats only is shown with
+    hdParticleField, any other stage (mixed scenes included, whose meshes
+    would disappear) keeps the configured renderer. The geometry inside
+    instances counts too. Same function, copied, in UsdView.py and
+    UsdPreviewHandlerPython.py (test_usd_view.py checks the copies).
+
+    Args:
+        stage (Usd.Stage): Stage to show.
+
+    Returns:
+        str: 'HdParticleFieldRendererPlugin' for a stage of splats only,
+            None otherwise.
+    """
+    from pxr import Usd, UsdGeom, UsdVol
+
+    has_splats = False
+    for prim in stage.Traverse(Usd.TraverseInstanceProxies()):
+        if prim.IsA(UsdVol.ParticleField3DGaussianSplat):
+            has_splats = True
+        elif prim.IsA(UsdGeom.Gprim):
+            return None
+    return 'HdParticleFieldRendererPlugin' if has_splats else None
+
+
 def main():
     programName = os.path.basename(sys.argv[0])
     parser = argparse.ArgumentParser(prog=programName,
@@ -641,6 +669,15 @@ def main():
         from pxr import UsdLux
         if any(p.HasAPI(UsdLux.LightAPI) for p in stage.Traverse()):
             window.model.viewSettings.ambientLightEnabled = False
+    except Exception:
+        pass
+
+    # A stage of Gaussian splats only is shown with hdParticleField (Storm
+    # draws no splat); set before buildContextMenu checks the renderer.
+    try:
+        splat_renderer = splat_renderer_for_stage(stage)
+        if splat_renderer:
+            window.view.SetRendererPlugin(splat_renderer)
     except Exception:
         pass
 

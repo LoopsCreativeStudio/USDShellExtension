@@ -372,3 +372,57 @@ def test_framing_includes_point_instancer_instances(make_stage):
     geometry_range = UsdThumbnail._compute_geometry_range(stage, _new_bbox_cache())
     assert Gf.IsClose(geometry_range.GetMin(), Gf.Vec3d(-1.0, -1.0, -1.0), 1e-6)
     assert Gf.IsClose(geometry_range.GetMax(), Gf.Vec3d(11.0, 1.0, 1.0), 1e-6)
+
+
+# ---------------------------------------------------------------------------
+# splat_renderer_for_stage
+# ---------------------------------------------------------------------------
+
+def _add_splats(stage, path="/Splats"):
+    """Define a one-splat ParticleField3DGaussianSplat and return it."""
+    from pxr import UsdVol, Vt
+
+    splat = UsdVol.ParticleField3DGaussianSplat.Define(stage, path)
+    splat.CreatePositionsAttr(Vt.Vec3fArray([Gf.Vec3f(0.0, 0.0, 0.0)]))
+    return splat
+
+
+def test_splat_renderer_is_chosen_for_a_stage_of_splats_only(make_stage):
+    stage = make_stage()
+    UsdGeom.Xform.Define(stage, "/World")
+    _add_splats(stage, "/World/Splats")
+    UsdLux.DomeLight.Define(stage, "/World/Dome")
+
+    assert UsdThumbnail.splat_renderer_for_stage(stage) == "HdParticleFieldRendererPlugin"
+
+
+def test_splat_renderer_is_not_chosen_without_splats(make_stage):
+    stage = make_stage()
+    _add_cube(stage)
+
+    assert UsdThumbnail.splat_renderer_for_stage(stage) is None
+    assert UsdThumbnail.splat_renderer_for_stage(make_stage()) is None
+
+
+def test_splat_renderer_is_not_chosen_when_meshes_would_disappear(make_stage):
+    # hdParticleField draws nothing but splats: a mixed scene stays on the
+    # configured renderer.
+    stage = make_stage()
+    _add_splats(stage)
+    _add_cube(stage)
+
+    assert UsdThumbnail.splat_renderer_for_stage(stage) is None
+
+
+def test_splat_renderer_sees_the_geometry_inside_instances(make_stage):
+    stage = make_stage()
+    _add_splats(stage)
+    # The cube lives in a class (never traversed) and shows only through
+    # the instance, as an instance proxy.
+    stage.CreateClassPrim("/_Prototype")
+    _add_cube(stage, "/_Prototype/Cube")
+    instance = stage.DefinePrim("/World/Instance")
+    instance.GetReferences().AddInternalReference("/_Prototype")
+    instance.SetInstanceable(True)
+
+    assert UsdThumbnail.splat_renderer_for_stage(stage) is None

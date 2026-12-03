@@ -140,7 +140,7 @@ Right-click a 3D Gaussian splat file (`.ply` or `.spz`), then **USD Tools > Conv
 
 The reverse is in **Convert to... > PLY (Gaussian Splat)** on USD files: every `ParticleField3DGaussianSplat` prim of the stage is exported as an uncompressed 3DGS PLY next to the file (`<name>.ply`, or `<name>_<prim>.ply` when the stage holds several). An existing file is never overwritten: the export takes the next free name (`<name>_1.ply`...). The prim transform (rotation, uniform scale, translation) and the stage up axis are applied, so the PLY comes out in the 3DGS Y down convention; a PLY converted to USD and exported back gives the original values. Non-uniform scales are rejected, and the view-dependent colour (SH degree 1 and above) is not rotated when the transform turns the splats.
 
-To view the result, choose the **hdParticleField** renderer (usdview Renderer menu, or the Renderer submenu of the preview pane). Storm does not draw Gaussian splats, and hdParticleField draws nothing else.
+A file of Gaussian splats only opens with the **hdParticleField** renderer in the preview pane, the thumbnail and usdview, whatever the configured renderer: hdParticleField draws nothing but splats, and the other renderers draw no splat. A scene that mixes splats and other geometry keeps the configured renderer (Storm by default), so its meshes stay visible but its splats do not show. The renderer can still be changed from the Hydra Renderer submenu of the preview pane or the usdview Renderer menu.
 
 <!-- image -->
 

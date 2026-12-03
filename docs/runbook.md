@@ -122,7 +122,7 @@ EDITOR="C:\Program Files\Notepad++\notepad++.exe" -multiInst -notabbar -nosessio
 
 ### Configuring a Hydra renderer
 
-Two renderers are bundled in `plugin\usd\`: Storm (`GL`, the default) and `hdParticleField`, the OpenUSD sample delegate that draws Gaussian splats (`ParticleField3DGaussianSplat` prims) and nothing else.
+Two renderers are bundled in `plugin\usd\`: Storm (`GL`, the default) and `hdParticleField`, the OpenUSD sample delegate that draws Gaussian splats (`ParticleField3DGaussianSplat` prims) and nothing else. A file of splats only always opens with `hdParticleField` (preview, thumbnail, View), whatever the `[RENDERER]` keys; a scene that mixes splats and meshes keeps the configured renderer.
 
 For another renderer, install its plugin alongside the USD SDK, then set:
 ```ini

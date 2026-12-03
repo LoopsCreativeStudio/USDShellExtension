@@ -418,10 +418,69 @@ try:
 except Exception:
     pass
 
+def splat_renderer_for_stage(stage):
+    """Return the Gaussian splat renderer when the stage holds only splats
+
+    Storm and the other bundled renderers draw no Gaussian splat, and
+    hdParticleField draws nothing else: a stage of splats only is shown with
+    hdParticleField, any other stage (mixed scenes included, whose meshes
+    would disappear) keeps the configured renderer. The geometry inside
+    instances counts too. Same function, copied, in UsdView.py and
+    UsdPreviewHandlerPython.py (test_usd_view.py checks the copies).
+
+    Args:
+        stage (Usd.Stage): Stage to show.
+
+    Returns:
+        str: 'HdParticleFieldRendererPlugin' for a stage of splats only,
+            None otherwise.
+    """
+    from pxr import Usd, UsdGeom, UsdVol
+
+    has_splats = False
+    for prim in stage.Traverse(Usd.TraverseInstanceProxies()):
+        if prim.IsA(UsdVol.ParticleField3DGaussianSplat):
+            has_splats = True
+        elif prim.IsA(UsdGeom.Gprim):
+            return None
+    return 'HdParticleFieldRendererPlugin' if has_splats else None
+
+
+def with_renderer(usdview_args, plugin_id):
+    """Return the usdview arguments with --renderer set to plugin_id
+
+    Args:
+        usdview_args (list): [usdview_path, options..., usd_file], as the
+            server builds them (the file always comes last).
+        plugin_id (str): Renderer plugin id, e.g. 'HdParticleFieldRendererPlugin'.
+
+    Returns:
+        list: The arguments, any --renderer of the INI file replaced.
+    """
+    arguments = list(usdview_args)
+    if '--renderer' in arguments:
+        renderer_index = arguments.index('--renderer')
+        del arguments[renderer_index:renderer_index + 2]
+    return arguments[:-1] + ['--renderer', plugin_id] + arguments[-1:]
+
+
 # ── launch usdview ─────────────────────────────────────────────────────────────
-# argv layout: [wrapper.py, usdview_path, usdview_args...]
+# argv layout: [wrapper.py, usdview_path, usdview_args..., usd_file]
 sys.argv = sys.argv[1:]
 _script = sys.argv[0]
+
+# A stage of Gaussian splats only opens with hdParticleField: no other
+# renderer draws them. usdview opens the file again; the crate file is
+# memory mapped, so this first open reads little.
+try:
+    from pxr import Usd as _Usd
+    _stage = _Usd.Stage.Open(sys.argv[-1])
+    _splat_renderer = splat_renderer_for_stage(_stage) if _stage else None
+    _stage = None
+    if _splat_renderer:
+        sys.argv = with_renderer(sys.argv, _splat_renderer)
+except Exception:
+    pass
 
 # SourceFileLoader is explicit: usdview has no .py extension.
 from importlib.machinery import SourceFileLoader  # noqa: E402

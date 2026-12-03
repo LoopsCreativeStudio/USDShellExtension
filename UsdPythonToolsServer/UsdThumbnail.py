@@ -216,6 +216,34 @@ def _stage_has_lights(stage):
     return False
 
 
+def splat_renderer_for_stage(stage):
+    """Return the Gaussian splat renderer when the stage holds only splats
+
+    Storm and the other bundled renderers draw no Gaussian splat, and
+    hdParticleField draws nothing else: a stage of splats only is shown with
+    hdParticleField, any other stage (mixed scenes included, whose meshes
+    would disappear) keeps the configured renderer. The geometry inside
+    instances counts too. Same function, copied, in UsdView.py and
+    UsdPreviewHandlerPython.py (test_usd_view.py checks the copies).
+
+    Args:
+        stage (Usd.Stage): Stage to show.
+
+    Returns:
+        str: 'HdParticleFieldRendererPlugin' for a stage of splats only,
+            None otherwise.
+    """
+    from pxr import Usd, UsdGeom, UsdVol
+
+    has_splats = False
+    for prim in stage.Traverse(Usd.TraverseInstanceProxies()):
+        if prim.IsA(UsdVol.ParticleField3DGaussianSplat):
+            has_splats = True
+        elif prim.IsA(UsdGeom.Gprim):
+            return None
+    return 'HdParticleFieldRendererPlugin' if has_splats else None
+
+
 def _find_stage_camera(stage):
     """Return the best authored camera prim in the stage, or None.
 
@@ -305,6 +333,10 @@ def render_thumbnail(usd_file, output_path, image_width=256, renderer_arg=''):
     stage = Usd.Stage.Open(usd_file)
     if not stage:
         return False, 'Could not open USD stage: %s' % usd_file
+
+    # A stage of Gaussian splats only is drawn by hdParticleField, whatever
+    # the configured renderer (none of the others draws splats).
+    renderer_plugin = splat_renderer_for_stage(stage) or renderer_plugin
 
     # Render at startTimeCode so time-sampled attributes resolve to authored values.
     time_code = Usd.TimeCode(stage.GetStartTimeCode())
